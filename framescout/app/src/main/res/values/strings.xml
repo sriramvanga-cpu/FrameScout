@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">FrameScout</string>
+    <string name="take_photo">Take photo</string>
+    <string name="looking">Point at a scene and hold steady</string>
+    <string name="turn_left">Turn left</string>
+    <string name="turn_right">Turn right</string>
+    <string name="tilt_up">Tilt up</string>
+    <string name="tilt_down">Tilt down</string>
+    <string name="both_moves">%1$s · %2$s</string>
+    <string name="rotate_clockwise">Rotate clockwise to level</string>
+    <string name="rotate_counterclockwise">Rotate counterclockwise to level</string>
+    <string name="ready">Lined up. Take the photo</string>
+    <string name="saving">Hold still…</string>
+    <string name="saved">Saved to Pictures/FrameScout</string>
+    <string name="save_failed">Photo not saved. Try again</string>
+    <string name="camera_failed">The camera could not start. Close other camera apps and reopen FrameScout</string>
+    <string name="no_ultra_wide">This phone does not share its ultra-wide lens with apps, so suggestions are zoomed in</string>
+    <string name="need_camera">FrameScout needs the camera. Tap here to allow it in Settings</string>
+</resources>
