@@ -1,11 +1,7 @@
 package com.framescout
 
-/** What the photo is of; [sizes] are the frames to try, as fractions of the wide view. */
-enum class Mode(val sizes: List<Float>) {
-    // One size with room to spare: the app knows where the subject is, not how big it is.
-    SUBJECT(listOf(0.6f)),
-    LANDSCAPE(listOf(0.85f, 0.7f)), // closer frames cut out the road, the sun or the hills
-}
+/** What the photo is of. */
+enum class Mode { SUBJECT, LANDSCAPE }
 
 /** Overall appeal of a frame, 0..1; the highest-scoring frame is the one the app suggests. */
 fun compositionScore(f: Features, mode: Mode): Float = when (mode) {

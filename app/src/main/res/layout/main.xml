@@ -34,8 +34,8 @@
         android:id="@+id/modes"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="116dp"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="80dp"
         android:background="#B3000000"
         android:checkedButton="@+id/subject"
         android:orientation="horizontal"
@@ -58,6 +58,55 @@
             android:minHeight="48dp"
             android:paddingEnd="8dp"
             android:text="@string/mode_landscape"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+    </RadioGroup>
+
+    <RadioGroup
+        android:id="@+id/zooms"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="116dp"
+        android:background="#B3000000"
+        android:checkedButton="@+id/wide"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:visibility="gone">
+
+        <RadioButton
+            android:id="@id/wide"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingEnd="16dp"
+            android:saveEnabled="false"
+            android:text="@string/zoom_wide"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <RadioButton
+            android:id="@+id/one"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingEnd="16dp"
+            android:saveEnabled="false"
+            android:text="@string/zoom_one"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <RadioButton
+            android:id="@+id/two"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingEnd="8dp"
+            android:saveEnabled="false"
+            android:text="@string/zoom_two"
             android:textColor="#FFFFFF"
             android:textSize="16sp" />
     </RadioGroup>

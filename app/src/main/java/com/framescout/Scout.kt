@@ -3,8 +3,15 @@ package com.framescout
 import kotlin.math.max
 import kotlin.math.min
 
-/** Picks a frame once the view is steady, then keeps it pinned to the scene while the phone turns. */
-class Scout(private val mode: Mode) {
+/**
+ * Picks a frame once the wide view is steady, then keeps it pinned to the scene while the phone moves.
+ * [sizes] are what each closer zoom takes in, as fractions of the wide view, widest first.
+ */
+class Scout(private val mode: Mode, private val sizes: List<Float>) {
+    /** The frame for each size, where they were when picked. A new list means a new pick. */
+    var picked = emptyList<Frame>()
+        private set
+
     private var previous: Luma? = null
     private var tracker: Tracker? = null
     private var misses = 0
@@ -23,7 +30,12 @@ class Scout(private val mode: Mode) {
         }
         misses = 0
         val steady = before != null && match(before, now, 0, 0) > 0.9f
-        val frame = (if (steady) Scene(now).suggest(mode) else null) ?: return null
+        picked = emptyList()
+        if (!steady || sizes.isEmpty()) return null
+        val scene = Scene(now)
+        val frame = scene.suggest(mode, sizes[0]) ?: return null
+        // Closer frames stay inside the one on screen, so zooming in never leads somewhere else.
+        picked = sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! }
         tracker = Tracker(now, frame)
         return frame
     }

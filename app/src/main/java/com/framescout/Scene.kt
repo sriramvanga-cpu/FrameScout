@@ -13,10 +13,10 @@ class Luma(val w: Int, val h: Int, val px: FloatArray) {
 }
 
 /** A region of the wide view with the same proportions; all values are fractions of its width/height. */
-data class Frame(val cx: Float, val cy: Float, val size: Float) {
-    /** How far off centre still counts as lined up: the same share of the photo at every zoom. */
-    fun tolerance(linedUp: Boolean) = 0.06f * size + if (linedUp) 0.02f else 0f // looser once lined up, so it does not flicker
-}
+data class Frame(val cx: Float, val cy: Float, val size: Float)
+
+/** How far off centre still counts as lined up, as a share of the photo. Looser once lined up, so it does not flicker. */
+fun slack(linedUp: Boolean) = if (linedUp) 0.1f else 0.08f
 
 /** Block-averages a camera Y plane so its longer side is about 80 cells. */
 fun toLuma(y: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): Luma {
@@ -72,13 +72,11 @@ class Scene(private val luma: Luma) {
     private val horizon = findHorizon()
     private val vanishing = findVanishingPoint()
 
-    /** Best frame for [mode], or null when the scene is too plain to judge. */
-    fun suggest(mode: Mode): Frame? {
+    /** Best frame of [size] inside [within] for [mode], or null when the scene is too plain to judge. */
+    fun suggest(mode: Mode, size: Float, within: Frame = Frame(0.5f, 0.5f, 1f)): Frame? {
         if (detail.average() < 0.004) return null
-        return mode.sizes.flatMap { size ->
-            val steps = (0..8).map { size / 2 + (1 - size) * it / 8 }
-            steps.flatMap { cx -> steps.map { cy -> Frame(cx, cy, size) } }
-        }.maxByOrNull {
+        val steps = (0..8).map { (within.size - size) * (it / 8f - 0.5f) }
+        return steps.flatMap { x -> steps.map { y -> Frame(within.cx + x, within.cy + y, size) } }.maxByOrNull {
             // A small cost for distance, so equal frames resolve to the one needing least movement.
             compositionScore(features(it), mode) - 0.05f * hypot(it.cx - 0.5f, it.cy - 0.5f)
         }

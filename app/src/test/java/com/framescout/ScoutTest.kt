@@ -58,12 +58,12 @@ class ScoutTest {
     @Test fun loneTreeIsFramedWhenACrackBelowItPassesForTheHorizon() {
         val f = Scene(image { x, y ->
             if (x in 6..9 && y in 12..19) 0.1f else if (y == 74) 0.2f else if (y < 20) 0.75f else 0.6f
-        }).suggest(Mode.SUBJECT)!!
+        }).suggest(Mode.SUBJECT, 0.6f)!!
         assertTrue("$f", f.cx - f.size / 2 < 6f / 60 && f.cy - f.size / 2 < 12f / 80)
     }
 
     @Test fun withNothingStandingOutSubjectModeStaysWhereThePhonePoints() {
-        val f = Scene(image { _, y -> if (y < 40) 0.8f else 0.3f }).suggest(Mode.SUBJECT)!!
+        val f = Scene(image { _, y -> if (y < 40) 0.8f else 0.3f }).suggest(Mode.SUBJECT, 0.6f)!!
         assertTrue("$f", abs(f.cx - 0.5f) < 0.01f && abs(f.cy - 0.5f) < 0.2f)
     }
 
@@ -89,7 +89,7 @@ class ScoutTest {
     @Test fun wideSubjectIsNotLostToASpeck() {
         val f = Scene(image { x, y ->
             if (x in 3..26 && y in 40..63) 0.15f else if (x in 52..55 && y in 6..9) 0.85f else 0.7f
-        }).suggest(Mode.SUBJECT)!!
+        }).suggest(Mode.SUBJECT, 0.6f)!!
         assertTrue("$f", f.cx - f.size / 2 <= 3f / 60 && f.cy + f.size / 2 >= 64f / 80)
     }
 
@@ -115,13 +115,10 @@ class ScoutTest {
         assertTrue(symmetryWithTowerAt(28..33) > 0.95f) // one cell off the middle
     }
 
-    @Test fun liningUpIsJustAsStrictInThePhotoWhenZoomedIn() {
-        for (size in listOf(0.5f, 1 / 3f, 0.25f)) {
-            val frame = Frame(0.5f, 0.5f, size)
-            assertEquals(0.06f, frame.tolerance(linedUp = false) / size, 0.001f)
-            // A subject on a third is 0.17 off centre, so that much slack would undo the composition.
-            assertTrue(frame.tolerance(linedUp = true) / size < 0.15f)
-        }
+    @Test fun liningUpNeverUndoesTheComposition() {
+        assertTrue(slack(linedUp = false) < slack(linedUp = true))
+        // A subject on a third is 0.17 off centre, so that much slack would lose it.
+        assertTrue(slack(linedUp = true) < 0.15f)
     }
 
     @Test fun onlySubjectModeChasesAThingThatStandsOut() {
@@ -133,7 +130,7 @@ class ScoutTest {
         val post = 7f / 60 to 25.5f / 80
         val withPost = Frame(0.35f, 0.35f, 0.7f)
         val withoutPost = Frame(0.65f, 0.5f, 0.7f)
-        assertTrue(scene.suggest(Mode.SUBJECT)!!.holds(post.first, post.second))
+        assertTrue(scene.suggest(Mode.SUBJECT, 0.6f)!!.holds(post.first, post.second))
         fun lead(mode: Mode) =
             compositionScore(scene.features(withPost), mode) - compositionScore(scene.features(withoutPost), mode)
         assertTrue("${lead(Mode.SUBJECT)}, ${lead(Mode.LANDSCAPE)}", lead(Mode.SUBJECT) > 0.2f && lead(Mode.LANDSCAPE) < 0f)
@@ -149,18 +146,30 @@ class ScoutTest {
     }
 
     @Test fun suggestionsStayInsideTheView() {
-        val f = Scene(hills(0, 0)).suggest(Mode.LANDSCAPE)!!
+        val f = Scene(hills(0, 0)).suggest(Mode.LANDSCAPE, 0.6f)!!
         assertTrue(f.cx - f.size / 2 >= -0.001f && f.cx + f.size / 2 <= 1.001f)
         assertTrue(f.cy - f.size / 2 >= -0.001f && f.cy + f.size / 2 <= 1.001f)
     }
 
+    @Test fun theCloserFrameStaysInsideTheOneOnScreen() {
+        val scene = image { x, y -> if (x in 3..9 && y in 3..9) 0.05f else 0.5f + 0.1f * sin(x * 0.2f + y * 0.1f) }
+        for (mode in Mode.entries) {
+            val scout = Scout(mode, listOf(0.5f, 0.25f))
+            scout.next(scene)
+            assertEquals(scout.next(scene), scout.picked[0])
+            val (one, two) = scout.picked
+            assertEquals(0.5f to 0.25f, one.size to two.size)
+            assertTrue("$mode $one $two", abs(one.cx - two.cx) <= 0.1251f && abs(one.cy - two.cy) <= 0.1251f)
+        }
+    }
+
     @Test fun plainWallGetsNoSuggestion() {
-        val scout = Scout(Mode.LANDSCAPE)
+        val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
         repeat(3) { assertNull(scout.next(image { _, _ -> 0.5f })) }
     }
 
     @Test fun frameFollowsTheSceneThroughASlowPanAndBrightnessChange() {
-        val scout = Scout(Mode.LANDSCAPE)
+        val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
         scout.next(hills(0, 0))
         val start = scout.next(hills(0, 0))!!
         var end = start
@@ -173,13 +182,14 @@ class ScoutTest {
     }
 
     @Test fun newSceneAndRotationReplaceTheSuggestion() {
-        val scout = Scout(Mode.LANDSCAPE)
+        val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
         scout.next(hills(0, 0))
         assertNotNull(scout.next(hills(0, 0)))
         val checker = image { x, y -> if ((x / 9 + y / 13) % 2 == 0) 0.9f else 0.1f }
         val seen = (1..6).map { scout.next(checker) }
         assertNotNull(seen.last())
-        assertEquals(Scene(checker).suggest(Mode.LANDSCAPE), seen.last())
+        assertEquals(Scene(checker).suggest(Mode.LANDSCAPE, 0.6f), seen.last())
         assertNull(scout.next(image(80, 60) { x, _ -> x / 80f })) // rotated: must settle again first
+        assertTrue(scout.picked.isEmpty())
     }
 }
