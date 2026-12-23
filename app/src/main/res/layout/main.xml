@@ -30,6 +30,38 @@
         android:textColor="#FFFFFF"
         android:textSize="18sp" />
 
+    <RadioGroup
+        android:id="@+id/modes"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="116dp"
+        android:background="#B3000000"
+        android:checkedButton="@+id/subject"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp">
+
+        <RadioButton
+            android:id="@id/subject"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:paddingEnd="16dp"
+            android:text="@string/mode_subject"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <RadioButton
+            android:id="@+id/landscape"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:paddingEnd="8dp"
+            android:text="@string/mode_landscape"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+    </RadioGroup>
+
     <ImageButton
         android:id="@+id/shutter"
         android:layout_width="76dp"

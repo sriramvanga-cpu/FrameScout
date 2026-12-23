@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">FrameScout</string>
     <string name="take_photo">Take photo</string>
+    <string name="mode_subject">Subject</string>
+    <string name="mode_landscape">Landscape</string>
     <string name="looking">Point at a scene and hold steady</string>
     <string name="turn_left">Turn left</string>
     <string name="turn_right">Turn right</string>

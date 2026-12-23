@@ -4,7 +4,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Picks a frame once the view is steady, then keeps it pinned to the scene while the phone turns. */
-class Scout(private val sizes: List<Float>) {
+class Scout(private val mode: Mode) {
     private var previous: Luma? = null
     private var tracker: Tracker? = null
     private var misses = 0
@@ -23,7 +23,7 @@ class Scout(private val sizes: List<Float>) {
         }
         misses = 0
         val steady = before != null && match(before, now, 0, 0) > 0.9f
-        val frame = (if (steady) Scene(now).suggest(sizes) else null) ?: return null
+        val frame = (if (steady) Scene(now).suggest(mode) else null) ?: return null
         tracker = Tracker(now, frame)
         return frame
     }

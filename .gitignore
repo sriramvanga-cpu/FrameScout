@@ -1,6 +1,7 @@
 .DS_Store
 # Personal photos: keep out of history
 /part1/
+/part2/
 .gradle/
 build/
 local.properties

@@ -46,6 +46,53 @@ class ScoutTest {
         assertTrue("$outside", outside < 0.2f)
     }
 
+    @Test fun plainFigureInFrontOfABusyHedgeIsTheSubject() {
+        val scene = Scene(image { x, y ->
+            if (x in 36..43 && y in 40..59) 0.9f else if ((x * 7 + y * 13) % 5 < 2) 0.5f else 0.2f
+        })
+        val withFigure = scene.features(Frame(40f / 60 - 0.1f, 50f / 80 - 0.1f, 0.6f)).subject
+        val without = scene.features(Frame(0.2f, 0.2f, 0.4f)).subject
+        assertTrue("$withFigure vs $without", withFigure > without + 0.5f)
+    }
+
+    @Test fun loneTreeIsFramedWhenACrackBelowItPassesForTheHorizon() {
+        val f = Scene(image { x, y ->
+            if (x in 6..9 && y in 12..19) 0.1f else if (y == 74) 0.2f else if (y < 20) 0.75f else 0.6f
+        }).suggest(Mode.SUBJECT)!!
+        assertTrue("$f", f.cx - f.size / 2 < 6f / 60 && f.cy - f.size / 2 < 12f / 80)
+    }
+
+    @Test fun withNothingStandingOutSubjectModeStaysWhereThePhonePoints() {
+        val f = Scene(image { _, y -> if (y < 40) 0.8f else 0.3f }).suggest(Mode.SUBJECT)!!
+        assertTrue("$f", abs(f.cx - 0.5f) < 0.01f && abs(f.cy - 0.5f) < 0.2f)
+    }
+
+    @Test fun roundThingsAreNotVanishingPoints() {
+        for (r in listOf(5, 10, 14)) {
+            val scene = Scene(image { x, y ->
+                if ((x - 20) * (x - 20) + (y - 40) * (y - 40) <= r * r) 0.15f else if (y < 48) 0.8f else 0.5f
+            })
+            assertEquals("radius $r", 0.5f, scene.features(Frame(0.35f, 0.35f, 0.7f)).lines, 0.001f)
+        }
+    }
+
+    @Test fun shortRoadIsFoundWithThePhoneSideways() {
+        val road = Luma(80, 60, FloatArray(80 * 60) {
+            val x = it % 80
+            val y = it / 80
+            if (y < 40) 0.8f else 0.3f + 0.3f * ((y - 40) * 0.6f - abs(x - 40)).coerceIn(0f, 1f)
+        })
+        val lines = Scene(road).features(Frame(0.5f, 0.6f, 0.7f)).lines
+        assertTrue("$lines", lines > 0.7f)
+    }
+
+    @Test fun wideSubjectIsNotLostToASpeck() {
+        val f = Scene(image { x, y ->
+            if (x in 3..26 && y in 40..63) 0.15f else if (x in 52..55 && y in 6..9) 0.85f else 0.7f
+        }).suggest(Mode.SUBJECT)!!
+        assertTrue("$f", f.cx - f.size / 2 <= 3f / 60 && f.cy + f.size / 2 >= 64f / 80)
+    }
+
     @Test fun convergingRoadPrefersItsVanishingPointInFrame() {
         val scene = Scene(image { x, y -> 0.2f + 0.7f * ((y - 30) * 0.6f - abs(x - 30)).coerceIn(0f, 1f) })
         val centred = scene.features(Frame(0.5f, 30f / 80, 0.5f)).lines
@@ -77,19 +124,43 @@ class ScoutTest {
         }
     }
 
+    @Test fun onlySubjectModeChasesAThingThatStandsOut() {
+        // A post stands to the left of a road that leads to the right.
+        val scene = Scene(image { x, y ->
+            if (x in 5..8 && y in 20..30) 0.05f else 0.4f + 0.2f * ((y - 40) * 0.5f - abs(x - 44)).coerceIn(0f, 1f)
+        })
+        fun Frame.holds(x: Float, y: Float) = abs(cx - x) < size / 2 && abs(cy - y) < size / 2
+        val post = 7f / 60 to 25.5f / 80
+        val withPost = Frame(0.35f, 0.35f, 0.7f)
+        val withoutPost = Frame(0.65f, 0.5f, 0.7f)
+        assertTrue(scene.suggest(Mode.SUBJECT)!!.holds(post.first, post.second))
+        fun lead(mode: Mode) =
+            compositionScore(scene.features(withPost), mode) - compositionScore(scene.features(withoutPost), mode)
+        assertTrue("${lead(Mode.SUBJECT)}, ${lead(Mode.LANDSCAPE)}", lead(Mode.SUBJECT) > 0.2f && lead(Mode.LANDSCAPE) < 0f)
+    }
+
+    @Test fun roadIsFoundAmongLeaves() {
+        // Strong kerbs meet at column 30, row 30; the rest is weaker texture pointing every way.
+        val lines = Scene(image { x, y ->
+            val leaves = 0.03f * sin(x * 1.3f + y * 0.9f) + 0.03f * sin(x * 1.1f - y * 1.4f)
+            0.4f + leaves + 0.35f * ((y - 30) * 0.6f - abs(x - 30)).coerceIn(0f, 1f)
+        }).features(Frame(0.5f, 30f / 80, 0.5f)).lines
+        assertTrue("$lines", lines > 0.85f)
+    }
+
     @Test fun suggestionsStayInsideTheView() {
-        val f = Scene(hills(0, 0)).suggest(listOf(0.6f, 0.4f))!!
+        val f = Scene(hills(0, 0)).suggest(Mode.LANDSCAPE)!!
         assertTrue(f.cx - f.size / 2 >= -0.001f && f.cx + f.size / 2 <= 1.001f)
         assertTrue(f.cy - f.size / 2 >= -0.001f && f.cy + f.size / 2 <= 1.001f)
     }
 
     @Test fun plainWallGetsNoSuggestion() {
-        val scout = Scout(listOf(0.6f))
+        val scout = Scout(Mode.LANDSCAPE)
         repeat(3) { assertNull(scout.next(image { _, _ -> 0.5f })) }
     }
 
     @Test fun frameFollowsTheSceneThroughASlowPanAndBrightnessChange() {
-        val scout = Scout(listOf(0.6f))
+        val scout = Scout(Mode.LANDSCAPE)
         scout.next(hills(0, 0))
         val start = scout.next(hills(0, 0))!!
         var end = start
@@ -102,13 +173,13 @@ class ScoutTest {
     }
 
     @Test fun newSceneAndRotationReplaceTheSuggestion() {
-        val scout = Scout(listOf(0.6f))
+        val scout = Scout(Mode.LANDSCAPE)
         scout.next(hills(0, 0))
         assertNotNull(scout.next(hills(0, 0)))
         val checker = image { x, y -> if ((x / 9 + y / 13) % 2 == 0) 0.9f else 0.1f }
         val seen = (1..6).map { scout.next(checker) }
         assertNotNull(seen.last())
-        assertEquals(Scene(checker).suggest(listOf(0.6f)), seen.last())
+        assertEquals(Scene(checker).suggest(Mode.LANDSCAPE), seen.last())
         assertNull(scout.next(image(80, 60) { x, _ -> x / 80f })) // rotated: must settle again first
     }
 }

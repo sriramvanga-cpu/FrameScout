@@ -20,6 +20,8 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +55,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var analysis: ImageAnalysis
     private var minZoom = 1f
     private var messageUntil = 0L
+    @Volatile private var scout = Scout(Mode.SUBJECT)
 
     /** False while the lens is zooming or a photo is being taken, when the wide view is not on screen. */
     @Volatile private var scouting = false
@@ -68,8 +71,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         shutter = findViewById(R.id.shutter)
         preview.scaleType = PreviewView.ScaleType.FIT_CENTER
         shutter.setOnClickListener { takePhoto() }
+        val modes = findViewById<RadioGroup>(R.id.modes)
+        modes.setOnCheckedChangeListener { _, id ->
+            scout = Scout(if (id == R.id.landscape) Mode.LANDSCAPE else Mode.SUBJECT)
+        }
         if (resources.displayMetrics.run { widthPixels > heightPixels }) {
             (shutter.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            // Beside the picture, which is as tall as the screen when the phone is held sideways.
+            modes.orientation = LinearLayout.VERTICAL
+            (modes.layoutParams as FrameLayout.LayoutParams).run {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                bottomMargin = 0
+            }
         }
         if (savedInstanceState == null && !hasCamera()) askForCamera.launch(Manifest.permission.CAMERA)
     }
@@ -148,13 +161,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         // shortcut: relies on the phone exposing its ultra-wide through zoom, pick the physical camera if real phones need it
         if (minZoom > 0.95f) say(R.string.no_ultra_wide, holdMs = 5000)
 
-        val sizes = listOf(1f, 1.5f, 2f).filter { it <= zoom.maxZoomRatio }.map { minZoom / it }.filter { it <= 0.85f }
-        val scout = Scout(sizes)
-        analysis.setAnalyzer(analysisThread) { image -> analyse(image, scout) }
+        analysis.setAnalyzer(analysisThread, ::analyse)
         goWide()
     }
 
-    private fun analyse(image: ImageProxy, scout: Scout) {
+    private fun analyse(image: ImageProxy) {
         val luma = image.use {
             if (!scouting) null
             else it.planes[0].run { toLuma(buffer, it.width, it.height, rowStride, pixelStride) }
@@ -201,7 +212,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun takePhoto() {
         if (!scouting) return
-        val zoom = minZoom / guide.shotSize.let { if (it == 0f) minZoom else it }
+        val zoom = (minZoom / guide.shotSize.let { if (it == 0f) minZoom else it })
+            .coerceAtMost(camera!!.cameraInfo.zoomState.value!!.maxZoomRatio)
         pauseScouting()
         say(R.string.saving)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED // a rotation now would discard the photo

@@ -36,7 +36,7 @@ fun toLuma(y: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: 
 
 /** How well a frame does on each composition rule, 0..1. 0.5 means the rule does not apply to this scene. */
 data class Features(
-    val subject: Float, // main point of interest sits on a rule-of-thirds point
+    val subject: Float, // main point of interest sits at the centre or on a thirds point
     val horizon: Float, // horizon sits on the upper or lower third
     val lines: Float, // leading lines meet at the centre or on a thirds point
     val symmetry: Float, // left half mirrors the right half
@@ -45,8 +45,8 @@ data class Features(
 
 private class Point(val x: Float, val y: Float, val confidence: Float)
 
-private val THIRDS = listOf(1 / 3f, 2 / 3f).flatMap { x -> listOf(1 / 3f, 2 / 3f).map { y -> x to y } }
-private val THIRDS_AND_CENTER = THIRDS + (0.5f to 0.5f)
+private val THIRDS_AND_CENTER =
+    listOf(1 / 3f, 2 / 3f).flatMap { x -> listOf(1 / 3f, 2 / 3f).map { y -> x to y } } + (0.5f to 0.5f)
 
 /** One analysed still of the wide view, able to score any frame inside it. */
 class Scene(private val luma: Luma) {
@@ -72,38 +72,39 @@ class Scene(private val luma: Luma) {
     private val horizon = findHorizon()
     private val vanishing = findVanishingPoint()
 
-    /** Best frame among [sizes], or null when the scene is too plain to judge. */
-    fun suggest(sizes: List<Float>): Frame? {
+    /** Best frame for [mode], or null when the scene is too plain to judge. */
+    fun suggest(mode: Mode): Frame? {
         if (detail.average() < 0.004) return null
-        return sizes.flatMap { size ->
+        return mode.sizes.flatMap { size ->
             val steps = (0..8).map { size / 2 + (1 - size) * it / 8 }
             steps.flatMap { cx -> steps.map { cy -> Frame(cx, cy, size) } }
         }.maxByOrNull {
             // A small cost for distance, so equal frames resolve to the one needing least movement.
-            compositionScore(features(it)) - 0.05f * hypot(it.cx - 0.5f, it.cy - 0.5f)
+            compositionScore(features(it), mode) - 0.05f * hypot(it.cx - 0.5f, it.cy - 0.5f)
         }
     }
 
     fun features(f: Frame): Features {
         val left = f.cx - f.size / 2
         val top = f.cy - f.size / 2
-        fun placement(p: Point, targets: List<Pair<Float, Float>>): Float {
+        fun placement(p: Point): Float {
             val u = (p.x - left) / f.size
             val v = (p.y - top) / f.size
             val score = if (u !in 0f..1f || v !in 0f..1f) 0f
-            else 1 - targets.minOf { (tx, ty) -> hypot(u - tx, v - ty) } / hypot(1 / 3f, 1 / 3f)
+            else 1 - THIRDS_AND_CENTER.minOf { (tx, ty) -> hypot(u - tx, v - ty) } / hypot(1 / 3f, 1 / 3f)
             return 0.5f + (score - 0.5f) * p.confidence
         }
         val v = (horizon.y - top) / f.size
-        val onThird = if (v !in 0f..1f) 0f else 1 - min(abs(v - 1 / 3f), abs(v - 2 / 3f)) * 3
+        val onThird = if (v !in 0f..1f) 0.5f // leaving the horizon out is neither good nor bad
+        else 1 - min(abs(v - 1 / 3f), abs(v - 2 / 3f)) * 3
         val x0 = (left * w).toInt().coerceAtLeast(0)
         val y0 = (top * h).toInt().coerceAtLeast(0)
         val x1 = min(w, x0 + (f.size * w).toInt())
         val y1 = min(h, y0 + (f.size * h).toInt())
         return Features(
-            subject = placement(subject, THIRDS),
+            subject = placement(subject),
             horizon = 0.5f + (onThird - 0.5f) * horizon.confidence,
-            lines = placement(vanishing, THIRDS_AND_CENTER),
+            lines = placement(vanishing),
             symmetry = symmetry(x0, x1, y0, y1),
             cleanEdges = cleanEdges(x0, x1, y0, y1),
         )
@@ -111,7 +112,7 @@ class Scene(private val luma: Luma) {
 
     /** Compares left-right brightness changes, because bright sky over dark ground always matches its own mirror image. */
     private fun symmetry(x0: Int, x1: Int, y0: Int, y1: Int): Float =
-        // Frames are tried 4 to 6 cells apart, so shifting the mirror lets the centre line sit a cell off the middle.
+        // Frames are tried up to 3 cells apart, so shifting the mirror lets the centre line sit a cell off the middle.
         (-2..2).maxOf { shift ->
             correlation(x0 + max(0, shift), x1 + min(0, shift), y0, y1, { x, y -> gx[y * w + x] }) { x, y ->
                 -gx[y * w + x0 + x1 - 1 - x + shift]
@@ -135,21 +136,29 @@ class Scene(private val luma: Luma) {
         return if (b + i == 0f) 0.5f else i / (b + i)
     }
 
-    /** The spot whose neighbourhood has the most detail compared with the scene as a whole. */
+    /** The patch that differs most from what is on both sides of it. Texture, however busy, looks like its surroundings. */
     private fun findSubject(): Point {
-        val r = max(2, w / 16)
-        var best = 0f
-        var bx = w / 2
-        var by = h / 2
-        for (y in r until h - r) for (x in r until w - r) {
-            var sum = 0f
-            for (yy in y - r..y + r) for (xx in x - r..x + r) sum += detail[yy * w + xx]
-            if (sum > best) { best = sum; bx = x; by = y }
+        val standsOut = FloatArray(w * h)
+        // A patch in between its two neighbours is part of a slope or an edge, not a thing of its own.
+        fun differs(here: Float, a: Float, b: Float) =
+            if ((here - a) * (here - b) > 0) min(abs(here - a), abs(here - b)) else 0f
+        for (r in listOf(2, 4, 8)) { // patches of 5, 9 and 17 cells, for small to large subjects
+            val side = 2 * r + 1
+            val mean = FloatArray(w * h)
+            for (y in r until h - r) for (x in r until w - r) {
+                for (yy in y - r..y + r) for (xx in x - r..x + r) mean[y * w + x] += luma[xx, yy] / (side * side)
+            }
+            for (y in r until h - r) for (x in r until w - r) {
+                val i = y * w + x
+                val across = differs(mean[i], mean[y * w + max(r, x - side)], mean[y * w + min(w - 1 - r, x + side)])
+                val down = differs(mean[i], mean[max(r, y - side) * w + x], mean[min(h - 1 - r, y + side) * w + x])
+                // Tall things look like themselves above and below, so that only adds a bonus.
+                standsOut[i] = max(standsOut[i], across + min(across, down))
+            }
         }
-        val mean = detail.average().toFloat()
-        val contrast = if (mean == 0f) 0f else best / ((2 * r + 1) * (2 * r + 1)) / mean
-        // Twice the average detail is an ordinary texture; five times is a clear subject.
-        return Point((bx + 0.5f) / w, (by + 0.5f) / h, ((contrast - 2) / 3).coerceIn(0f, 1f))
+        val best = standsOut.indices.maxBy { standsOut[it] }
+        if (standsOut[best] < 0.05f) return Point(0.5f, 0.5f, 1f) // nothing there: trust where the phone points
+        return Point((best % w + 0.5f) / w, (best / w + 0.5f) / h, 1f) // sure, because only Subject mode asks
     }
 
     /** The row with the strongest brightness step running across the full width. */
@@ -175,23 +184,32 @@ class Scene(private val luma: Luma) {
             if (abs(nx) > 0.3f && abs(ny) > 0.3f) leaning[if (nx * ny > 0) 0 else 1] += i
         }
         if (leaning.any { it.size < 12 }) return Point(0.5f, 0.5f, 0f)
+        fun List<Int>.aimedAt(x: Int, y: Int) = filter { i ->
+            val dx = x - i % w
+            val dy = y - i / w
+            val offLine = abs(dx * gx[i] + dy * gy[i]) / detail[i]
+            offLine <= max(1.5f, 0.07f * hypot(dx.toFloat(), dy.toFloat())) // about 4 degrees
+        }
+        // Weighed by strength, so a road's kerbs are not outvoted by leaves.
+        fun List<Int>.strength() = sumOf { detail[it].toDouble() }.toFloat()
+        val total = leaning.map { it.strength() }
         var best = 0f
         var bx = 0
         var by = 0
         for (y in 0 until h step 3) for (x in 0 until w step 3) {
             // The weaker side decides: a single diagonal must not count as converging lines.
-            val share = leaning.minOf { edges ->
-                edges.count { i ->
-                    val dx = x - i % w
-                    val dy = y - i / w
-                    val offLine = abs(dx * gx[i] + dy * gy[i]) / detail[i]
-                    offLine <= max(1.5f, 0.07f * hypot(dx.toFloat(), dy.toFloat())) // about 4 degrees
-                }.toFloat() / edges.size
-            }
+            val share = leaning.indices.minOf { leaning[it].aimedAt(x, y).strength() / total[it] }
             if (share > best) { best = share; bx = x; by = y }
         }
-        // Unrelated edges agree about a quarter of the time; two thirds is clear convergence.
-        return Point((bx + 0.5f) / w, (by + 0.5f) / h, ((best - 0.25f) / 0.4f).coerceIn(0f, 1f))
+        // A kerb runs along its line; the rim of the sun or a round tree only touches it at one spot.
+        val shortest = leaning.minOf { edges ->
+            val away = edges.aimedAt(bx, by).map { hypot((bx - it % w).toFloat(), (by - it / w).toFloat()) }
+            val mean = away.average()
+            sqrt(away.map { (it - mean) * (it - mean) }.average())
+        }
+        if (!(shortest >= 4.5)) return Point(0.5f, 0.5f, 0f) // in cells; also when no edge agrees
+        // Views without a road reach about a sixth; a real road among trees starts just above that.
+        return Point((bx + 0.5f) / w, (by + 0.5f) / h, ((best - 0.17f) / 0.1f).coerceIn(0f, 1f))
     }
 }
 
