@@ -31,6 +31,7 @@ import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -61,7 +62,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var camera: Camera? = null
     private lateinit var photo: ImageCapture
     private lateinit var analysis: ImageAnalysis
-    private var minZoom = 1f
+    private lateinit var cameras: ProcessCameraProvider
+    private lateinit var view: Preview
+    private var lens: CameraSelector? = null // the one in use
+    private var wideLens = CameraSelector.DEFAULT_BACK_CAMERA
+    private var wideRatio = 1f // the zoom to set on [wideLens] for the wide view
+    private var widest = 1f // what the wide view comes to, as a zoom of the main camera
     private var messageUntil = 0L
 
     /** The closer zooms this phone offers beyond its widest view, and the chosen one; 0 is the wide view. */
@@ -74,6 +80,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     /** True while the wide view is on screen, and not while zooming or taking a photo. */
     @Volatile private var scouting = false
     private var aiming = false // the same for a closer view
+
+    private var taking = false
+    private var startOverLater = false // switching cameras now would lose the photo being taken
 
     private var rotation: FloatArray? = null
     private var lastRotation: FloatArray? = null // at the previous image
@@ -126,7 +135,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         (sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR))
             ?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         // The camera is back at 1x and the motion sensor may count from a new direction.
-        if (camera != null) startOver()
+        if (taking) startOverLater = true else if (camera != null) startOver()
         if (hasCamera()) {
             hint.setOnClickListener(null)
             hint.isClickable = false
@@ -167,12 +176,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }, mainExecutor)
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
     private fun bind(provider: ProcessCameraProvider) {
         // All three streams share 4:3, so a fraction of the analysed image is the same fraction of the photo.
         val fourByThree = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-        val view = Preview.Builder().setResolutionSelector(fourByThree.build()).build()
+        view = Preview.Builder().setResolutionSelector(fourByThree.build()).build()
         view.surfaceProvider = preview.surfaceProvider
         photo = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -187,32 +195,57 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             )
             .build()
 
-        provider.unbindAll()
-        val cam = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, view, photo, analysis)
-        camera = cam
-        val range = cam.cameraInfo.zoomState.value!!
-        minZoom = range.minZoomRatio
-        closer = listOf(1f, 2f).filter { it <= range.maxZoomRatio && minZoom / it <= 0.85f }
-        findViewById<View>(R.id.one).visibility = if (1f in closer) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.two).visibility = if (2f in closer) View.VISIBLE else View.GONE
-        zooms.visibility = View.VISIBLE
-        val lens = cam.cameraInfo.cameraCharacteristics
-        val focal = lens?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-        val sensor = lens?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        if (focal != null && sensor != null) {
-            // Some phones report nonsense here; every real main camera is inside this range.
-            (max(sensor.width, sensor.height) / 2 / focal).takeIf { it in 0.4f..1.1f }?.let { longReach = it }
+        cameras = provider
+        val main = provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+        val range = main.zoomState.value!!
+        fun start(wide: CameraSelector, ratio: Float, comesTo: Float) {
+            wideLens = wide
+            wideRatio = ratio
+            widest = comesTo
+            closer = listOf(1f, 2f).filter { it <= range.maxZoomRatio && widest / it <= 0.85f }
+            findViewById<View>(R.id.one).visibility = if (1f in closer) View.VISIBLE else View.GONE
+            findViewById<View>(R.id.two).visibility = if (2f in closer) View.VISIBLE else View.GONE
+            zooms.visibility = View.VISIBLE
+            lens = null // the streams are new, so they need connecting even to the same camera
+            use(wide)
         }
-        // shortcut: relies on the phone exposing its ultra-wide through zoom, pick the physical camera if real phones need it
-        if (minZoom > 0.95f) say(R.string.no_ultra_wide, holdMs = 5000)
-
+        // Some phones report nonsense here; every real main camera is inside this range.
+        val mainReach = longReach(main)?.takeIf { it in 0.4f..1.1f }
+        if (mainReach != null) longReach = mainReach
+        // Where zoom does not reach the ultra-wide lens, the phone may offer it as a camera of its own.
+        val separate = if (mainReach == null || range.minZoomRatio <= 0.95f) null
+        else provider.availableCameraInfos.filter { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+            .mapNotNull { info -> longReach(info)?.let { info.cameraSelector to mainReach / it } }
+            .filter { (_, comesTo) -> comesTo in 0.35f..0.85f }
+            .minByOrNull { it.second }
         analysis.setAnalyzer(analysisThread, ::analyse)
+        val opened = separate != null && runCatching { start(separate.first, 1f, separate.second) }
+            .onFailure { Log.w(TAG, "Ultra-wide camera did not open", it) }.isSuccess
+        if (!opened) start(CameraSelector.DEFAULT_BACK_CAMERA, range.minZoomRatio, range.minZoomRatio)
         startOver()
+        if (widest > 0.95f) say(R.string.no_ultra_wide, holdMs = 5000)
+    }
+
+    /** Half the longer side of what a camera sees one metre away, at its own 1x. */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun longReach(info: CameraInfo): Float? {
+        val facts = info.cameraCharacteristics
+        val focal = facts?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        val sensor = facts?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        return if (focal == null || sensor == null) null else max(sensor.width, sensor.height) / 2 / focal
+    }
+
+    private fun use(wanted: CameraSelector) {
+        if (wanted == lens) return
+        cameras.unbindAll()
+        lens = null // stays so if the next line fails, so the next try starts afresh
+        camera = cameras.bindToLifecycle(this, wanted, view, photo, analysis)
+        lens = wanted
     }
 
     /** Back to the wide view to find a new frame. */
     private fun startOver() {
-        scout = Scout(if (modes.checkedRadioButtonId == R.id.landscape) Mode.LANDSCAPE else Mode.SUBJECT, closer.map { minZoom / it })
+        scout = Scout(if (modes.checkedRadioButtonId == R.id.landscape) Mode.LANDSCAPE else Mode.SUBJECT, closer.map { widest / it })
         picked = emptyList()
         targets = emptyList()
         if (camera == null) return
@@ -244,7 +277,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         display?.rotation?.let { photo.targetRotation = it; analysis.targetRotation = it }
         if (!scouting) return
         // CameraX resets zoom to 1x whenever the app leaves the screen.
-        if (cam.cameraInfo.zoomState.value!!.zoomRatio > minZoom * 1.01f) return showZoom(0f)
+        if (cam.cameraInfo.zoomState.value!!.zoomRatio > wideRatio * 1.01f) return showZoom(0f)
         if (luma == null) return
 
         guide.sceneAspect = luma.w.toFloat() / luma.h
@@ -263,7 +296,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 picked = picks
                 val dx = frame.cx - picks[0].cx
                 val dy = frame.cy - picks[0].cy
-                targets = picks.map { toRoom(it.cx + dx, it.cy + dy, reach().at(minZoom), now, turns()) }
+                targets = picks.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
             }
         }
         if (SystemClock.elapsedRealtime() < messageUntil) return
@@ -302,6 +335,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun takePhoto() {
         pause()
+        taking = true
         setButtons(false)
         say(R.string.saving)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED // a rotation now would discard the photo
@@ -324,8 +358,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun finishPhoto(message: Int) {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        taking = false
         setButtons(true)
-        resume()
+        if (startOverLater) startOver() else resume()
+        startOverLater = false
         say(message, holdMs = 2000)
         hint.postDelayed(::explain, 2000)
     }
@@ -335,11 +371,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         zoom = wanted
         val request = ++zoomRequests
         pause()
-        zoomTo(if (wanted == 0f) minZoom else wanted) { worked ->
-            if (request != zoomRequests) return@zoomTo // a newer request took over
-            if (!worked && wanted != 0f) return@zoomTo zooms.check(R.id.wide)
-            resume() // if going wide failed, showScouting tries again on the next image
+        try {
+            use(if (wanted == 0f) wideLens else CameraSelector.DEFAULT_BACK_CAMERA)
+        } catch (e: Exception) {
+            Log.e(TAG, "Switching camera failed", e)
+            return say(R.string.camera_failed)
         }
+        zoomTo(if (wanted == 0f) wideRatio else wanted, request, tries = 30)
+    }
+
+    private fun zoomTo(ratio: Float, request: Int, tries: Int) {
+        val future = camera!!.cameraControl.setZoomRatio(ratio)
+        future.addListener({
+            val failure = runCatching { future.get() }.exceptionOrNull()
+            when {
+                request != zoomRequests || isDestroyed -> {} // a newer request took over
+                failure == null -> resume()
+                // A camera that was just opened refuses to zoom until it is running.
+                tries > 0 -> hint.postDelayed({ if (request == zoomRequests && !isDestroyed) zoomTo(ratio, request, tries - 1) }, 100)
+                else -> {
+                    Log.w(TAG, "Zoom to $ratio failed", failure)
+                    // If going wide failed, showScouting tries again on the next image.
+                    if (zoom == 0f) resume() else zooms.check(R.id.wide)
+                }
+            }
+        }, mainExecutor)
     }
 
     private fun pause() {
@@ -369,14 +425,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun setButtons(enabled: Boolean) {
         for (id in listOf(R.id.subject, R.id.landscape, R.id.wide, R.id.one, R.id.two))
             findViewById<RadioButton>(id).isEnabled = enabled
-    }
-
-    private fun zoomTo(ratio: Float, then: (Boolean) -> Unit) {
-        val future = camera!!.cameraControl.setZoomRatio(ratio)
-        future.addListener({
-            val worked = runCatching { future.get() }.onFailure { Log.w(TAG, "Zoom to $ratio failed", it) }.isSuccess
-            then(worked)
-        }, mainExecutor)
     }
 
     private fun say(message: Int, holdMs: Long = 0) {

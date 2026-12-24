@@ -2,7 +2,7 @@
 
 An Android camera app that helps you compose a photo before you take it. It finds a good frame through the ultra-wide lens, then guides you to it at 1× or 2×.
 
-> **Status:** early version (0.1). It passes its automated tests and has been checked against real photos on a computer, but it has not been tried on a phone yet.
+> **Status:** early version (0.1). It passes its automated tests, has been checked against real photos on a computer, and its guidance has been tried on one phone, a Samsung Galaxy M34.
 
 ## Using it
 
