@@ -1,6 +1,7 @@
 package com.framescout
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -158,7 +159,7 @@ class ScoutTest {
             val scout = Scout(mode, listOf(0.5f, 0.25f))
             scout.next(scene)
             val shown = scout.next(scene)
-            val (one, two) = scout.picked.single()
+            val (one, two) = scout.picked.single().closer
             assertEquals(listOf(one), shown)
             assertEquals(0.5f to 0.25f, one.size to two.size)
             assertTrue("$mode $one $two", abs(one.cx - two.cx) <= 0.1251f && abs(one.cy - two.cy) <= 0.1251f)
@@ -195,12 +196,12 @@ class ScoutTest {
     }
 
     /** What the models would report for things at these spots, each drawing the eye equally. */
-    private fun seen(vararg spots: Pair<Float, Float>, things: List<Thing> = emptyList()) = Seen(
+    private fun seen(vararg spots: Pair<Float, Float>, things: List<Thing> = emptyList(), faces: List<Thing> = emptyList(), sun: Thing? = null) = Seen(
         Luma(64, 64, FloatArray(64 * 64) {
             val x = (it % 64 + 0.5f) / 64
             val y = (it / 64 + 0.5f) / 64
             spots.maxOfOrNull { (sx, sy) -> exp(-((x - sx) * (x - sx) + (y - sy) * (y - sy)) * 100) } ?: 0f
-        }), things, emptyList(),
+        }), things, faces, sun,
     )
 
     @Test fun modelsRunOnceAndTheirFramesHoldStillUntilTheSceneChanges() {
@@ -218,25 +219,63 @@ class ScoutTest {
         val rested = scout.next(noisy(between), look)
         repeat(30) { assertEquals(rested, scout.next(noisy(between), look)) }
         assertEquals(1, looks)
-        for ((one, two) in scout.picked) assertTrue(abs(one.cx - two.cx) <= 0.1001f && abs(one.cy - two.cy) <= 0.1001f)
         repeat(6) { scout.next(image { x, y -> if ((x / 9 + y / 13) % 2 == 0) 0.9f else 0.1f }, look) }
         assertEquals(2, looks)
     }
 
-    @Test fun suggestedFramesHoldWhatDrawsTheEyeAndAreClearlyDifferent() {
-        val frames = suggestFrames(seen(0.8f to 0.7f, 0.2f to 0.3f, 0.75f to 0.2f, 0.2f to 0.8f), Mode.SUBJECT, 0.4f)
-        assertEquals(3, frames.size)
+    private val buttons = listOf(0.586f, 0.293f) // 1x and 2x
+    private fun Frame.holds(t: Thing) = cx - size / 2 <= t.left && cx + size / 2 >= t.right && cy - size / 2 <= t.top && cy + size / 2 >= t.bottom
+
+    @Test fun suggestedFramesAreInTheViewAndClearlyDifferent() {
+        val frames = suggestFrames(seen(0.85f to 0.8f, 0.15f to 0.2f, 0.85f to 0.2f, 0.15f to 0.8f), Mode.SUBJECT, buttons).map { it.frame }
+        assertTrue("$frames", frames.size > 1)
         for ((i, a) in frames.withIndex()) {
-            assertTrue("$a", a.cx - a.size / 2 >= -0.001f && a.cx + a.size / 2 <= 1.001f)
-            for (b in frames.drop(i + 1)) assertTrue("$a $b", overlap(a, b) < 0.45f)
+            assertTrue("$a", listOf(a.cx, a.cy).all { it - a.size / 2 >= -0.001f && it + a.size / 2 <= 1.001f })
+            for (b in frames.drop(i + 1)) assertTrue("$a $b", overlap(a, b) <= 0.5f)
         }
     }
 
-    @Test fun aThingIsNotCutWhenThereIsRoomForAllOfIt() {
-        // The head draws the eye, but the body reaches far below it.
-        val dog = Thing("dog", 0.9f, 0.4f, 0.25f, 0.6f, 0.8f)
-        val frame = suggestFrames(seen(0.5f to 0.4f, things = listOf(dog)), Mode.SUBJECT, 0.586f)[0]
-        assertTrue("$frame", frame.cy - frame.size / 2 <= 0.26f && frame.cy + frame.size / 2 >= 0.79f)
+    @Test fun theFrameIsAsLargeAsTheThingNeeds() {
+        val small = Thing("dog", 0.9f, 0.4f, 0.4f, 0.6f, 0.65f)
+        val tall = Thing("dog", 0.9f, 0.4f, 0.15f, 0.6f, 0.8f)
+        val (a, b) = listOf(small, tall).map { dog -> suggestFrames(seen(0.5f to 0.45f, things = listOf(dog)), Mode.SUBJECT, buttons)[0].frame.also { assertTrue("$it", it.holds(dog)) } }
+        assertEquals(SMALLEST, a.size, 0.001f)
+        assertTrue("$b", b.size > 0.7f && b.size <= LARGEST + 0.001f)
+    }
+
+    @Test fun theNearestButtonGoesToTheFrameItselfAndTheOtherStaysWithTheSameThing() {
+        val dog = Thing("dog", 0.9f, 0.1f, 0.6f, 0.3f, 0.75f)
+        val pick = suggestFrames(seen(0.2f to 0.65f, things = listOf(dog)), Mode.SUBJECT, buttons)[0]
+        assertEquals(pick.frame, pick.closer[0])
+        assertEquals(0.293f, pick.closer[1].size, 0f)
+        assertTrue("$pick", pick.closer[1].holds(dog))
+        val far = Thing("person", 0.9f, 0.64f, 0.42f, 0.8f, 0.64f)
+        val face = Thing("face", 0.9f, 0.7f, 0.44f, 0.74f, 0.49f)
+        val farPick = suggestFrames(seen(0.72f to 0.53f, things = listOf(far), faces = listOf(face)), Mode.SUBJECT, buttons)[0]
+        assertEquals(farPick.frame, farPick.closer[1])
+        assertEquals(0.293f to 0.586f, farPick.frame.size to farPick.closer[0].size)
+        assertTrue("$farPick", farPick.closer[0].holds(far))
+    }
+
+    @Test fun thingsInARowAreOfferedTogether() {
+        val boats = listOf(0.2f, 0.4f, 0.6f).map { Thing("boat", 0.9f, it, 0.45f, it + 0.15f, 0.55f) }
+        val frames = suggestFrames(seen(0.27f to 0.5f, 0.47f to 0.5f, 0.67f to 0.5f, things = boats), Mode.SUBJECT, buttons).map { it.frame }
+        assertTrue("$frames", frames.any { frame -> boats.all { frame.holds(it) } })
+    }
+
+    @Test fun aFaceLooksIntoTheFrame() {
+        val person = Thing("person", 0.9f, 0.38f, 0.24f, 0.62f, 0.65f)
+        fun middle(turn: Float) = suggestFrames(
+            seen(0.5f to 0.35f, things = listOf(person), faces = listOf(Thing("face", 0.9f, 0.46f, 0.32f, 0.54f, 0.4f, turn))), Mode.SUBJECT, buttons,
+        )[0].frame.cx
+        assertTrue("${middle(0.3f)} ${middle(-0.3f)}", middle(0.3f) > 0.53f && middle(-0.3f) < 0.47f)
+    }
+
+    @Test fun aLandscapeKeepsTheSunWhole() {
+        val sun = Thing("sun", 1f, 0.6f, 0.1f, 0.68f, 0.2f)
+        val scene = seen(0.4f to 0.6f, sun = sun)
+        assertTrue(suggestFrames(scene, Mode.LANDSCAPE, buttons)[0].frame.holds(sun))
+        assertFalse(suggestFrames(scene, Mode.SUBJECT, buttons)[0].frame.holds(sun))
     }
 
     @Test fun zoomingInWithoutChoosingTakesTheFrameNearestTheMiddle() {
@@ -244,5 +283,7 @@ class ScoutTest {
         assertEquals(1, frames.nearest(0.5f, 0.5f))
         assertEquals(2, frames.nearest(0.9f, 0.9f))
         assertEquals(-1, emptyList<Frame>().nearest(0.5f, 0.5f))
+        // A tap inside a large frame means that one, even when a small one beside it has its middle nearer.
+        assertEquals(0, listOf(Frame(0.4f, 0.4f, 0.8f), Frame(0.85f, 0.4f, 0.293f)).nearest(0.67f, 0.4f))
     }
 }

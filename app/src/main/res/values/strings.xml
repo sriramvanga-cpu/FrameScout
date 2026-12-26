@@ -4,11 +4,10 @@
     <string name="mode_subject">Subject</string>
     <string name="mode_landscape">Landscape</string>
     <string name="zoom_wide">Wide</string>
-    <string name="zoom_one">1×</string>
-    <string name="zoom_two">2×</string>
+    <string name="zoom">%1$s×</string>
     <string name="looking">Point at a scene and hold steady</string>
     <string name="found">Frame found. Tap %1$s to go to it</string>
-    <string name="found_several">%1$d frames found. Tap the one you like, then %2$s</string>
+    <string name="found_several">%1$d frames found. Tap the one you like</string>
     <string name="chosen">Frame %1$d chosen. Tap %2$s to go to it</string>
     <string name="frame_number">Frame %1$d of %2$d, from the left</string>
     <string name="no_frame">No frame yet. Tap Wide to find one</string>

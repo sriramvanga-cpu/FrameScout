@@ -5,18 +5,18 @@ import kotlin.math.min
 
 /**
  * Picks frames once the wide view is steady, then keeps them pinned to the scene while the phone moves.
- * [sizes] are what each closer zoom takes in, as fractions of the wide view, widest first.
+ * [sizes] are what each closer zoom button takes in, as fractions of the wide view, widest first.
  */
 class Scout(private val mode: Mode, private val sizes: List<Float>) {
-    /** The suggestions from left to right, each at every size, where they were when picked. A new list means a new pick. */
-    var picked = emptyList<List<Frame>>()
+    /** The suggestions from left to right, where they were when picked. A new list means a new pick. */
+    var picked = emptyList<Pick>()
         private set
 
     private var previous: Luma? = null
     private var tracker: Tracker? = null
     private var misses = 0
 
-    /** The widest frame of each suggestion, where it is now. [look] is slow and only called to pick; null falls back to brightness alone. */
+    /** The suggested frames, where they are now. [look] is slow and only called to pick; null falls back to brightness alone. */
     fun next(now: Luma, look: () -> Seen? = { null }): List<Frame> {
         val before = previous?.takeIf { it.w == now.w && it.h == now.h }
         previous = now
@@ -33,18 +33,16 @@ class Scout(private val mode: Mode, private val sizes: List<Float>) {
         val steady = before != null && match(before, now, 0, 0) > 0.9f
         picked = emptyList()
         if (!steady || sizes.isEmpty()) return emptyList()
-        // Closer frames stay inside the one on screen, so zooming in never leads somewhere else.
         val seen = look()
         picked = if (seen == null) {
             val scene = Scene(now)
             listOfNotNull(scene.suggest(mode, sizes[0])).map { frame ->
-                sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! }
+                // Closer frames stay inside the one on screen, so zooming in never leads somewhere else.
+                Pick(frame, sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! })
             }
-        } else suggestFrames(seen, mode, sizes[0]).sortedBy { it.cx }.map { frame ->
-            sizes.map { if (it == sizes[0]) frame else suggestFrames(seen, mode, it, frame).firstOrNull() ?: frame.copy(size = it) }
-        }
+        } else suggestFrames(seen, mode, sizes).sortedBy { it.frame.cx }
         // Also without frames, so the models do not run again until the scene changes.
-        return Tracker(now, picked.map { it[0] }).also { tracker = it }.frames
+        return Tracker(now, picked.map { it.frame }).also { tracker = it }.frames
     }
 }
 

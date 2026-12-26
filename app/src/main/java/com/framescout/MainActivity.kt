@@ -47,6 +47,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import java.text.DecimalFormat
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -76,9 +77,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var widest = 1f // what the wide view comes to, as a zoom of the main camera
     private var messageUntil = 0L
 
-    /** The closer zooms this phone offers beyond its widest view, and the chosen one; 0 is the wide view. */
+    /** The usual zooms of the closer buttons this phone can offer. A chosen frame changes the nearest one to what fits it. */
     private var closer = emptyList<Float>()
-    private var zoom = 0f
+    private var button = -1 // which of [closer] is on; -1 is the wide view
+    private var zoom = 0f // of the closer view
     private var zoomRequests = 0
     private var longReach = 0.7f // half the longer side of the 1x view, one metre away
     @Volatile private var scout = Scout(Mode.SUBJECT, emptyList())
@@ -92,9 +94,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Volatile private var rotation: FloatArray? = null
     private var lastRotation: FloatArray? = null // at the previous image
-    private var picked = emptyList<List<Frame>>()
+    private var picked = emptyList<Pick>()
     private var chosen = -1 // which of [picked]
-    private var targets = emptyList<List<FloatArray>>() // room directions of [picked]
+    private var targets = emptyList<List<FloatArray>>() // room directions of what each of [closer] goes to, for each of [picked]
 
     private val askForCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -126,7 +128,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         modes.setOnCheckedChangeListener { _, _ -> startOver() }
         zooms.setOnCheckedChangeListener { _, id ->
-            showZoom(if (id == R.id.one) 1f else if (id == R.id.two) 2f else 0f)
+            showZoom(closer.indexOf(if (id == R.id.one) 1f else if (id == R.id.two) 2f else 0f))
         }
         if (resources.displayMetrics.run { widthPixels > heightPixels }) {
             (shutter.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -273,7 +275,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         chosen = -1
         targets = emptyList()
         if (camera == null) return
-        if (zoom == 0f) showZoom(0f) else zooms.check(R.id.wide)
+        if (button < 0) showZoom(-1) else zooms.check(R.id.wide)
     }
 
     private fun analyse(image: ImageProxy) {
@@ -296,14 +298,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     /** Shows the suggested frames in the wide view, and remembers where in the room they are. */
-    private fun showScouting(frames: List<Frame>, picks: List<List<Frame>>, luma: Luma?, now: FloatArray?) {
+    private fun showScouting(frames: List<Frame>, picks: List<Pick>, luma: Luma?, now: FloatArray?) {
         val cam = camera ?: return
         if (isDestroyed) return
         // Turning from one landscape side to the other does not recreate the activity.
         display?.rotation?.let { photo.targetRotation = it; analysis.targetRotation = it }
         if (!scouting) return
         // CameraX resets zoom to 1x whenever the app leaves the screen.
-        if (cam.cameraInfo.zoomState.value!!.zoomRatio > wideRatio * 1.01f) return showZoom(0f)
+        if (cam.cameraInfo.zoomState.value!!.zoomRatio > wideRatio * 1.01f) return showZoom(-1)
         if (luma == null) return
 
         guide.sceneAspect = luma.w.toFloat() / luma.h
@@ -320,21 +322,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             // The image is older than the sensor reading, so while the phone moves they disagree.
             val still = before != null && now.indices.all { abs(now[it] - before[it]) < 0.003f } // about 0.2 degrees
             if (still || targets.isEmpty()) {
-                val dx = frames[0].cx - picks[0][0].cx
-                val dy = frames[0].cy - picks[0][0].cy
-                targets = picks.map { sizes ->
-                    sizes.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
+                val dx = frames[0].cx - picks[0].frame.cx
+                val dy = frames[0].cy - picks[0].frame.cy
+                targets = picks.map { pick ->
+                    pick.closer.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
                 }
             }
         }
         if (SystemClock.elapsedRealtime() < messageUntil) return
-        val zoomNames = closer.joinToString(" / ") { "${it.toInt()}×" }
         say(
             when {
                 frames.isEmpty() -> getString(R.string.looking)
-                frames.size == 1 -> getString(R.string.found, zoomNames)
-                chosen < 0 -> getString(R.string.found_several, frames.size, zoomNames)
-                else -> getString(R.string.chosen, chosen + 1, zoomNames)
+                chosen < 0 -> getString(R.string.found_several, frames.size)
+                else -> {
+                    val fits = zoomName(widest / picks[chosen].frame.size)
+                    if (frames.size == 1) getString(R.string.found, fits) else getString(R.string.chosen, chosen + 1, fits)
+                }
             }
         )
     }
@@ -344,17 +347,28 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         showChoice()
     }
 
-    /** Marks the chosen frame, and puts a number on each when there are several. */
+    private fun zoomName(zoom: Float) = getString(R.string.zoom, DecimalFormat("0.#").format(zoom))
+
+    /** What a closer button zooms to: what its frame needs, or its usual zoom when no frame is chosen. */
+    private fun zoomOf(button: Int) = picked.getOrNull(chosen)?.let { widest / it.closer[button].size } ?: closer[button]
+
+    /** Marks the chosen frame and names its zooms, and puts a number on each frame when there are several. */
     private fun showChoice() {
         guide.chosen = chosen
         guide.invalidate()
+        for ((i, usual) in closer.withIndex())
+            findViewById<RadioButton>(if (usual == 1f) R.id.one else R.id.two).text = zoomName(zoomOf(i))
         for ((i, number) in numbers.withIndex()) {
             val frame = guide.frames.getOrNull(i).takeIf { !aiming && guide.frames.size > 1 }
             number.visibility = if (frame == null) View.GONE else View.VISIBLE
             if (frame == null) continue
             val corner = guide.rect(frame)
+            val side = number.layoutParams.height
             number.translationX = corner.left
-            number.translationY = corner.bottom - number.layoutParams.height // sideways, the hint covers the top
+            number.translationY = corner.bottom - side // sideways, the hint covers the top
+            // A small frame can share its corner with a large one.
+            for (other in numbers.take(i)) if (abs(number.translationX - other.translationX) < side && abs(number.translationY - other.translationY) < side)
+                number.translationX = other.translationX + side
             number.isSelected = i == chosen
             number.contentDescription = getString(R.string.frame_number, i + 1, guide.frames.size)
         }
@@ -363,7 +377,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     /** Guides the closer view towards the frame, with every movement of the phone. */
     private fun showAim() {
         val now = rotation
-        val target = targets.getOrNull(chosen)?.getOrNull(closer.indexOf(zoom))
+        val target = targets.getOrNull(chosen)?.getOrNull(button)
         if (!aiming || now == null || target == null) return
         val (cx, cy) = toPicture(target, reach().at(zoom), now, turns())
         val frame = Frame(cx, cy, 1f)
@@ -422,19 +436,24 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         hint.postDelayed(::explain, 2000)
     }
 
-    /** Switches to a closer view, or to the wide one for 0. */
-    private fun showZoom(wanted: Float) {
-        zoom = wanted
-        if (wanted != 0f && chosen < 0) chosen = guide.frames.nearest(0.5f, 0.5f) // zoomed in without choosing
+    /** Switches to the closer view of a button, or to the wide one for -1. */
+    private fun showZoom(wanted: Int) {
+        button = wanted
+        if (wanted >= 0) {
+            if (chosen < 0) chosen = guide.frames.nearest(0.5f, 0.5f) // zoomed in without choosing
+            zoom = zoomOf(wanted)
+        }
+        val onWideLens = wanted < 0 || zoom < 0.99f
         val request = ++zoomRequests
         pause()
         try {
-            use(if (wanted == 0f) wideLens else CameraSelector.DEFAULT_BACK_CAMERA)
+            // A frame wider than 1x only fits in the wide view, so that camera zooms in instead.
+            use(if (onWideLens) wideLens else CameraSelector.DEFAULT_BACK_CAMERA)
         } catch (e: Exception) {
             Log.e(TAG, "Switching camera failed", e)
             return say(R.string.camera_failed)
         }
-        zoomTo(if (wanted == 0f) wideRatio else wanted, request, tries = 30)
+        zoomTo(if (wanted < 0) wideRatio else if (onWideLens) wideRatio * zoom / widest else zoom, request, tries = 30)
     }
 
     private fun zoomTo(ratio: Float, request: Int, tries: Int) {
@@ -449,7 +468,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 else -> {
                     Log.w(TAG, "Zoom to $ratio failed", failure)
                     // If going wide failed, showScouting tries again on the next image.
-                    if (zoom == 0f) resume() else zooms.check(R.id.wide)
+                    if (button < 0) resume() else zooms.check(R.id.wide)
                 }
             }
         }, mainExecutor)
@@ -467,8 +486,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun resume() {
         shutter.isEnabled = true
-        scouting = zoom == 0f
-        aiming = zoom != 0f
+        scouting = button < 0
+        aiming = button >= 0
         guide.aiming = aiming
         explain()
     }

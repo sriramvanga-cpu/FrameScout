@@ -1,14 +1,14 @@
 # FrameScout
 
-An Android camera app that helps you compose a photo before you take it. It finds up to three good frames through the ultra-wide lens, then guides you to the one you choose at 1× or 2×.
+An Android camera app that helps you compose a photo before you take it. It finds up to three good frames through the ultra-wide lens, then guides you to the one you choose, at the zoom that fits it.
 
 > **Status:** early version (0.1). It passes its automated tests, has been checked against real photos on a computer, and its guidance has been tried on one phone, a Samsung Galaxy M34. The models that find the frames, and choosing between several, have not been tried on a phone yet.
 
 ## Using it
 
 1. Choose **Subject** or **Landscape**.
-2. In the **Wide** view, point at the scene and hold steady. Each coloured frame shows what a 1× photo would take in. They are numbered from the left, not ranked.
-3. Tap the frame you like, then **1×**, or **2×** for a closer frame inside it. If you don't choose, you are guided to the one nearest the middle.
+2. In the **Wide** view, point at the scene and hold steady. Each coloured frame shows what the photo would take in, and is as large as its subject needs. They are numbered from the left, not ranked.
+3. Tap the frame you like. The nearest zoom button changes to the exact zoom for it, so **1×** may become **1.3×** or **0.7×**. Tap that button. The other one goes to a closer or wider frame of the same subject. If you don't choose, you are guided to the one nearest the middle.
 4. Follow the hints to turn, tilt or level the phone until the frame turns green.
 5. Take the photo. It is saved to `Pictures/FrameScout`.
 
@@ -19,7 +19,7 @@ The photo is always what you see on screen, and you can take one at any time, li
 | Subject | A person, a tree or an object |
 | Landscape | Views, roads, water and buildings |
 
-Both modes find frames the same way for now, because the way of choosing is still being compared.
+Landscape also looks for a low sun and keeps it whole. Otherwise both modes find frames the same way for now.
 
 ## Privacy
 
@@ -41,7 +41,7 @@ The app is written to `app/build/outputs/apk/debug/app-debug.apk`. To install it
 ./gradlew installDebug
 ```
 
-It needs Android 11 or newer. It works best on phones that let apps use the ultra-wide lens; on others, the wide view is 1× and you can only go to 2×. Guidance needs a motion sensor (gyroscope), which most phones have.
+It needs Android 11 or newer. It works best on phones that let apps use the ultra-wide lens; on others, the wide view is 1× and every frame is closer than that. Guidance needs a motion sensor (gyroscope), which most phones have.
 
 Run the tests, which don't need a phone:
 
@@ -51,7 +51,7 @@ Run the tests, which don't need a phone:
 
 ## How it works
 
-Once the wide view is steady, three small models look at it: one finds what draws the eye, one finds things such as people, animals and cars, and one finds faces. The app then looks for frames that hold what draws the eye without cutting things and faces. It follows them with a small brightness grid of each camera image, so the models only run again when the scene changes. It remembers the frames as directions in the room, using the motion sensor, so it can still point to them after the zoom changes.
+Once the wide view is steady, three small models look at it: one finds what draws the eye, one finds things such as people, animals and cars, and one finds faces. Each thing, each row of like things and each other spot that draws the eye is an idea for a photo. The app gives each idea the smallest frame that holds it without cutting something else, places it by the rule of thirds, and keeps up to three that score well and clearly differ. Frames wider than 1× are taken by zooming the ultra-wide camera, closer ones by the main camera. It follows them with a small brightness grid of each camera image, so the models only run again when the scene changes. It remembers the frames as directions in the room, using the motion sensor, so it can still point to them after the zoom changes.
 
 If the models do not work on a phone, the app finds one frame from the brightness grid alone.
 
@@ -69,7 +69,7 @@ If the models do not work on a phone, the app finds one frame from the brightnes
 
 ## Known limits
 
-- Subjects that already fill much of the view can be cut off. Step back a little.
+- A frame takes in at most 85% of the view, so subjects that already fill it can be cut off. Step back a little.
 - The app recognises 80 kinds of things. Others, such as trees and statues, can still be cut.
 - Guidance follows turning and tilting, not walking. If you move to another spot, tap **Wide** and find the frame again.
 
