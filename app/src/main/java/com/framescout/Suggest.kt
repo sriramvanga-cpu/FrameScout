@@ -2,6 +2,7 @@ package com.framescout
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -15,7 +16,13 @@ const val LARGEST = 0.85f
 
 private const val MARGIN = 0.08f // room to leave around things, as a share of the frame
 private const val TIGHT_MARGIN = 0.03f
-private const val CELLS = 100 // the gaze map is this wide and high
+private const val CELLS = THUMB_SIDE // the gaze map is this wide and high
+private val BLUR = FloatArray(25) { exp(-(it - 12f) * (it - 12) / 18) }.let { w -> val sum = w.sum(); FloatArray(25) { w[it] / sum } }
+
+// Landscapes: a frame near 1x is preferred, and only a thing that fits nothing smaller gets a large one.
+private const val USUAL_LARGEST = 0.7f
+private val LARGE = listOf(0.75f, 0.8f, 0.85f)
+private const val TO_MIDDLE = 0.3f // cost of a frame's distance from the middle of the view
 
 /** What a frame is of, and how much that adds to its score. */
 private enum class About(val weight: Float) { PERSON(0.12f), ANIMAL(0.12f), OBJECT(0.04f), GAZE(-0.1f), OVERALL(0.05f) }
@@ -24,18 +31,22 @@ private val ANIMALS = KINDS.subList(KINDS.indexOf("bird"), KINDS.indexOf("giraff
 
 /** Up to three clearly different frames, best first. [closer] is what the closer zoom buttons take in, widest first. */
 fun suggestFrames(seen: Seen, mode: Mode, closer: List<Float>): List<Pick> {
-    val gaze = Gaze(seen.gaze)
+    val landscape = mode == Mode.LANDSCAPE
+    val land = if (landscape) seen.thumb?.let(::Land) else null
+    val gaze = Gaze(seen.gaze, landscape)
     val groups = groups(seen)
-    val ideas = ideas(gaze, groups).toMutableList()
-    if (mode == Mode.LANDSCAPE && seen.sun != null) {
+    // With sky, the main part is kept low, so the frame is free to move up.
+    val overall = if (landscape) gaze.most(0.45, if (land?.hasSky == true) 0.3 else 0.45) else gaze.most()
+    val ideas = ideas(gaze, groups, overall).toMutableList()
+    if (landscape && seen.sun != null) {
         val sun = Part("sun", seen.sun.box())
         groups += listOf(sun)
         for ((i, idea) in ideas.withIndex()) {
-            val both = union(listOf(idea.box, sun.box))
-            if (idea.about >= About.GAZE && both.longest <= 0.8f) ideas[i] = Idea(both, idea.parts + sun, idea.about, idea.peak)
+            if (idea.about >= About.GAZE) ideas[i] = Idea(reach(idea.box, sun.box, USUAL_LARGEST * (1 - 2 * TIGHT_MARGIN)), idea.parts + sun, idea.about)
         }
     }
-    val layout = Layout(gaze, groups, closer)
+    val layout = Layout(gaze, groups, closer, landscape, land)
+    if (landscape) return layout.choose(ideas).map { layout.pick(it) }
     val best = ideas.mapNotNull(layout::fit).sortedByDescending { it.score }.take(5)
     val kept = mutableListOf<Fit>()
     for (fit in best) {
@@ -75,6 +86,14 @@ private class Box(val left: Float, val top: Float, val right: Float, val bottom:
 private fun Thing.box() = Box(left, top, right, bottom).clipped()
 private fun Frame.box() = Box(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2)
 private fun union(boxes: List<Box>) = Box(boxes.minOf { it.left }, boxes.minOf { it.top }, boxes.maxOf { it.right }, boxes.maxOf { it.bottom })
+
+/** [box] stretched to hold the [sun]. Where that is longer than [most], it lets go of the end away from the sun. */
+private fun reach(box: Box, sun: Box, most: Float): Box {
+    val both = union(listOf(box, sun))
+    val (left, right) = if (sun.cx < box.cx) both.left to min(both.right, max(sun.right, both.left + most)) else max(both.left, min(sun.left, both.right - most)) to both.right
+    val (top, bottom) = if (sun.cy < box.cy) both.top to min(both.bottom, max(sun.bottom, both.top + most)) else max(both.top, min(sun.top, both.bottom - most)) to both.bottom
+    return Box(left, top, right, bottom)
+}
 
 /** One thing in the scene. A person also has a [face] when it shows. */
 private class Part(val kind: String, val box: Box, var face: Box? = null, var turn: Float = 0f)
@@ -134,37 +153,55 @@ private fun rows(groups: List<List<Part>>): List<List<Part>> =
             max(a.box.left, b.box.left) - min(a.box.right, b.box.right) < 0.8f * max(a.box.wide, b.box.wide)
     }.filter { it.size > 1 }.map { it.flatten() }.filter { row -> union(row.map { it.box }).longest <= LARGEST * (1 - 2 * TIGHT_MARGIN) }
 
-private fun ideas(gaze: Gaze, groups: List<List<Part>>): List<Idea> {
-    val ideas = (groups + rows(groups)).map { parts ->
-        val about = if (parts.any { it.kind == "person" }) About.PERSON else if (parts.any { it.kind in ANIMALS }) About.ANIMAL else About.OBJECT
-        Idea(union(parts.map { it.box }), parts, about)
-    }.toMutableList()
-    // Up to three spots that draw the eye, for what the app has no name for.
-    val smooth = gaze.map.blurred(FloatArray(25) { exp(-(it - 12f) * (it - 12) / 18) }.let { w -> val sum = w.sum(); FloatArray(25) { w[it] / sum } })
-    val left = smooth.px.copyOf()
-    repeat(3) {
-        val top = left.indices.maxBy { left[it] }
-        if (left[top] < 0.4f * smooth.px.max()) return@repeat
+private fun idea(parts: List<Part>): Idea {
+    val about = if (parts.any { it.kind == "person" }) About.PERSON else if (parts.any { it.kind in ANIMALS }) About.ANIMAL else About.OBJECT
+    return Idea(union(parts.map { it.box }), parts, about)
+}
+
+private fun edge(cell: Int) = cell.toFloat() / CELLS
+
+/** The box around one spot that draws the eye. */
+private fun spot(x: Float, y: Float) = Box(x - 0.1f, y - 0.1f, x + 0.1f, y + 0.1f).clipped()
+
+private fun ideas(gaze: Gaze, groups: List<List<Part>>, overall: Box): List<Idea> {
+    val ideas = (groups + rows(groups)).map(::idea).toMutableList()
+    // For what the app has no name for.
+    for ((top, patch) in gaze.peaks()) {
         val x = top % CELLS
         val y = top / CELLS
-        val patch = smooth.patch(top, 0.5f * smooth.px[top])
-        for (i in left.indices) if ((i % CELLS - x) * (i % CELLS - x) + (i / CELLS - y) * (i / CELLS - y) < 18 * 18) left[i] = 0f
-        for (i in patch) left[i] = 0f
-        if (ideas.any { it.box.holds((x + 0.5f) / CELLS, (y + 0.5f) / CELLS) }) return@repeat
-        fun edge(cell: Int) = cell.toFloat() / CELLS
+        if (ideas.any { it.box.holds((x + 0.5f) / CELLS, (y + 0.5f) / CELLS) }) continue
         val box = Box(edge(patch.minOf { it % CELLS }), edge(patch.minOf { it / CELLS }), edge(patch.maxOf { it % CELLS } + 1), edge(patch.maxOf { it / CELLS } + 1))
         ideas += Idea(box, emptyList(), About.GAZE, edge(x) to edge(y))
     }
-    val overall = gaze.most()
     // Unless a thing says the same better.
     if (ideas.none { it.parts.isNotEmpty() && overall.inside(it.box) > 0.8f && it.box.longest < LARGEST * 0.94f }) ideas += Idea(overall, emptyList(), About.OVERALL)
     return ideas
 }
 
-/** How much each cell draws the eye; the whole view adds up to 1. */
-private class Gaze(seen: Luma) {
+/** Running totals of [cells], so the sum over any box takes four look-ups. */
+private class Totals(cells: FloatArray) {
+    private val sums = DoubleArray((CELLS + 1) * (CELLS + 1))
+
+    init {
+        for (y in 0 until CELLS) {
+            var row = 0.0
+            for (x in 0 until CELLS) {
+                row += cells[y * CELLS + x]
+                sums[(y + 1) * (CELLS + 1) + x + 1] = sums[y * (CELLS + 1) + x + 1] + row
+            }
+        }
+    }
+
+    /** Up to, but without, column [x1] and row [y1]. */
+    fun sum(x0: Int, y0: Int, x1: Int, y1: Int) = this[x1, y1] - this[x1, y0] - this[x0, y1] + this[x0, y0]
+    private operator fun get(x: Int, y: Int) = sums[y * (CELLS + 1) + x]
+}
+
+/** How much each cell draws the eye; the whole view adds up to 1. [smooth] is without fine detail, and landscapes use it for everything. */
+private class Gaze(seen: Luma, landscape: Boolean) {
     val map: Luma
-    private val sums = DoubleArray((CELLS + 1) * (CELLS + 1)) // running totals, so the sum over any box takes four look-ups
+    private val smooth: Luma
+    private val totals: Totals
 
     init {
         fun sample(x: Float, y: Float): Float {
@@ -177,24 +214,31 @@ private class Gaze(seen: Luma) {
             return (1 - b) * ((1 - a) * seen[u.toInt(), v.toInt()] + a * seen[x1, v.toInt()]) + b * ((1 - a) * seen[u.toInt(), y1] + a * seen[x1, y1])
         }
         val px = FloatArray(CELLS * CELLS) { sample((it % CELLS + 0.5f) * seen.w / CELLS - 0.5f, (it / CELLS + 0.5f) * seen.h / CELLS - 0.5f) }
-        val total = px.sum()
-        map = Luma(CELLS, CELLS, FloatArray(px.size) { px[it] / total })
-        for (y in 0 until CELLS) {
-            var row = 0.0
-            for (x in 0 until CELLS) {
-                row += map[x, y]
-                sums[(y + 1) * (CELLS + 1) + x + 1] = sums[y * (CELLS + 1) + x + 1] + row
-            }
+        fun shares(px: FloatArray) = px.sum().let { total -> Luma(CELLS, CELLS, FloatArray(px.size) { px[it] / total }) }
+        val sharp = shares(px)
+        smooth = sharp.blurred(BLUR)
+        map = if (landscape) shares(smooth.px) else sharp
+        totals = Totals(map.px)
+    }
+
+    /** Up to three spots that draw the eye, each with the patch around it. Unless [near], a later spot is outside the earlier patches. */
+    fun peaks(near: Boolean = false): List<Pair<Int, List<Int>>> {
+        val left = smooth.px.copyOf()
+        val peaks = mutableListOf<Pair<Int, List<Int>>>()
+        repeat(3) {
+            val top = left.indices.maxBy { left[it] }
+            if (left[top] < 0.4f * smooth.px.max()) return peaks
+            val patch = smooth.patch(top, 0.5f * smooth.px[top])
+            for (i in left.indices) if (hypot((i % CELLS - top % CELLS).toFloat(), (i / CELLS - top / CELLS).toFloat()) < 18) left[i] = 0f
+            if (!near) for (i in patch) left[i] = 0f
+            peaks += top to patch
         }
+        return peaks
     }
 
     private fun sum(left: Float, top: Float, right: Float, bottom: Float): Float {
         fun cell(v: Float) = round(v * CELLS).toInt().coerceIn(0, CELLS)
-        val x0 = cell(left)
-        val x1 = cell(right)
-        val y0 = cell(top) * (CELLS + 1)
-        val y1 = cell(bottom) * (CELLS + 1)
-        return (sums[y1 + x1] - sums[y0 + x1] - sums[y1 + x0] + sums[y0 + x0]).toFloat()
+        return totals.sum(cell(left), cell(top), cell(right), cell(bottom)).toFloat()
     }
 
     /** What a frame holds well inside, less what it has near its border, as that pulls the eye out of the photo. */
@@ -211,63 +255,174 @@ private class Gaze(seen: Luma) {
 
     fun cells(b: Box) = map.px.indices.filter { b.holds((it % CELLS).toFloat() / CELLS, (it / CELLS).toFloat() / CELLS) }
 
-    /** The box between the outer tenths on each side. */
-    fun most(): Box {
-        fun ends(sum: (Int) -> Double) = listOf(0.1, 0.9).map { share -> (0 until CELLS).first { it == CELLS - 1 || sum(it) >= share }.toFloat() / CELLS }
-        val (left, right) = ends { sums[CELLS * (CELLS + 1) + it + 1] }
-        val (top, bottom) = ends { sums[(it + 1) * (CELLS + 1) + CELLS] }
+    /** The box between the outer tenths on each side, trimmed evenly to at most [wide] by [high]. */
+    fun most(wide: Double = 1.0, high: Double = 1.0): Box {
+        fun ends(most: Double, sum: (Int) -> Double): List<Float> {
+            fun at(share: Double) = (0 until CELLS).first { it == CELLS - 1 || sum(it) >= share }
+            val trim = (10..44).firstOrNull { at(1 - it / 100.0) / 100.0 - at(it / 100.0) / 100.0 <= most } ?: 45
+            return listOf(edge(at(trim / 100.0)), edge(at(1 - trim / 100.0)))
+        }
+        val (left, right) = ends(wide) { totals.sum(0, 0, it + 1, CELLS) }
+        val (top, bottom) = ends(high) { totals.sum(0, 0, CELLS, it + 1) }
         return Box(left, top, right, bottom)
+    }
+
+    /** Where half of what draws the eye in [b] is passed, going [along] its columns or rows. */
+    fun median(b: Box, along: (Int) -> Int): Float {
+        val cells = cells(b).sortedBy(along)
+        var left = cells.sumOf { map.px[it].toDouble() } / 2
+        return edge(along(cells.first { left -= map.px[it]; left <= 0 }))
     }
 }
 
+/** Sky and dull ground in a landscape, from its [thumb]. */
+private class Land(thumb: FloatArray) {
+    private val line: List<Int> // the first row of each column, going down, that is not sky
+    val hasSky: Boolean
+    private val dull: Totals
+    private val medians = HashMap<Int, List<Float>>()
+
+    init {
+        val light = Luma(CELLS, CELLS, FloatArray(CELLS * CELLS) { round(maxOf(thumb[3 * it], thumb[3 * it + 1], thumb[3 * it + 2])) })
+        val limit = split(light.px).toFloat()
+        // The sky is bright and joined to the top edge. Through corners it would leak between leaves.
+        val sky = BooleanArray(light.px.size)
+        for (x in 0 until CELLS) if (!sky[x] && light.px[x] > limit) for (i in light.patch(x, limit, corners = false)) sky[i] = true
+        line = List(CELLS) { x -> (0 until CELLS).firstOrNull { !sky[it * CELLS + x] } ?: CELLS }
+        hasSky = line.sum() > 0.05f * CELLS * CELLS
+        val grey = Luma(CELLS, CELLS, FloatArray(CELLS * CELLS) { round(0.299f * thumb[3 * it] + 0.587f * thumb[3 * it + 1] + 0.114f * thumb[3 * it + 2]) })
+        val even = FloatArray(5) { 0.2f }
+        val mean = grey.blurred(even).px
+        val squares = Luma(CELLS, CELLS, FloatArray(grey.px.size) { grey.px[it] * grey.px[it] }).blurred(even).px
+        dull = Totals(FloatArray(grey.px.size) {
+            val flat = squares[it] - mean[it] * mean[it] < 6 * 6
+            if (it / CELLS >= line[it % CELLS] && (flat || mean[it] < 45)) 1f else 0f
+        })
+    }
+
+    /** What a frame loses by a dark or flat strip at its bottom and by too little sky above the skyline. */
+    fun cost(x: Float, y: Float, size: Float): Float {
+        val side = round(size * CELLS).toInt()
+        val left = min(round(x * CELLS).toInt(), CELLS - side)
+        val top = min(round(y * CELLS).toInt(), CELLS - side)
+        val strip = round(0.2f * side).toInt()
+        val ground = 0.5f * dull.sum(left, top + side - strip, left + side, top + side).toFloat() / (strip * side)
+        if (!hasSky) return ground
+        val skyline = medians.getOrPut(side) {
+            (0..CELLS - side).map { from -> line.subList(from, from + side).sorted().let { (it[(side - 1) / 2] + it[side / 2]) / 2f } }
+        }[left]
+        return ground + 0.3f * (1 - (skyline - top) / side / 0.15f).coerceIn(0f, 2f)
+    }
+}
+
+/** The level that best splits [levels], whole numbers from 0 to 255, into dark and bright (Otsu's method). */
+private fun split(levels: FloatArray): Int {
+    val counts = IntArray(256)
+    for (level in levels) counts[level.toInt()]++
+    val total = levels.sumOf { it.toDouble() }
+    var dark = 0
+    var sum = 0.0
+    var best = 0
+    var most = 0.0
+    for (level in 0..255) {
+        dark += counts[level]
+        sum += level * counts[level]
+        val bright = levels.size - dark
+        if (dark == 0 || bright == 0) continue
+        val apart = sum / dark - (total - sum) / bright
+        if (apart * apart * dark * bright > most) { most = apart * apart * dark * bright; best = level }
+    }
+    return best
+}
+
 /** Finds the size and place of the frame for an idea, among everything else in the scene. */
-private class Layout(val gaze: Gaze, val groups: List<List<Part>>, val closer: List<Float>) {
-    private class Place(val x: Float, val y: Float, val cost: Float, val cuts: Float)
+private class Layout(val gaze: Gaze, val groups: List<List<Part>>, val closer: List<Float>, val landscape: Boolean, val land: Land?) {
+    private class Place(val x: Float, val y: Float, val cost: Float, val cuts: Float, val land: Float)
 
     // In steps of 0.05, but exactly 1x where that is near.
-    private val sizes = generateSequence(SMALLEST) { it + 0.05f }.takeWhile { it < LARGEST + 0.01f }
+    private val sizes = if (landscape) listOf(SMALLEST, 0.475f, 0.5f, 0.525f, 0.55f, closer[0], 0.61f, 0.64f, 0.67f, USUAL_LARGEST)
+    else generateSequence(SMALLEST) { it + 0.05f }.takeWhile { it < LARGEST + 0.01f }
         .map { if (abs(it - closer[0]) < 0.025f) closer[0] else it }.toList()
 
-    fun fit(idea: Idea): Fit? {
+    /** The best landscape frame, then up to two that each show something new or come clearly closer. */
+    fun choose(ideas: List<Idea>): List<Fit> {
+        val kept = mutableListOf(ideas.mapNotNull { fit(it) }.maxByOrNull { it.score } ?: return emptyList())
+        val pool = ideas + groups.filter { it.size > 1 }.flatten().map { idea(listOf(it)) } +
+            gaze.peaks(near = true).map { (top, _) -> Idea(spot(edge(top % CELLS), edge(top / CELLS)), emptyList(), About.GAZE) }
+        while (kept.size < 3) {
+            val frames = kept.map { it.frame }
+            val next = pool.mapNotNull { idea ->
+                val most = 0.8f * (frames.filter { idea.box.inside(it.box()) > 0.7f }.minOfOrNull { it.size } ?: 9f)
+                listOf(closer[0], SMALLEST).firstNotNullOfOrNull { aim -> fit(idea, aim, frames)?.takeIf { it.frame.size <= most } }
+            }.maxByOrNull { it.score }
+            if (next == null || next.score < 0.25f * kept[0].score) break
+            kept += next
+        }
+        return kept
+    }
+
+    /** In a landscape the size nearest to [aim] is best, and the frame must differ clearly from those in [away]. */
+    fun fit(idea: Idea, aim: Float = closer[0], away: List<Frame> = emptyList()): Fit? {
         val share = gaze.cells(idea.box).sumOf { gaze.map.px[it].toDouble() }.toFloat()
         if (share < 0.03f) return null // nobody looks at it
         val alive = idea.about == About.PERSON || idea.about == About.ANIMAL
         val small = alive && (idea.face ?: idea.box).area < 0.05f * closer[0] * closer[0] && idea.box.longest < closer.last() * (1 - 2 * MARGIN)
         // A patch of gaze must not cut the things it mostly covers.
         val whole = union(listOf(idea.box) + groups.flatten().map { it.box }.filter { it.inside(idea.box) > 0.5f })
-        for ((need, margin) in listOf(whole to MARGIN, whole to TIGHT_MARGIN, idea.box to MARGIN, idea.box to TIGHT_MARGIN)) {
-            val fits = (if (small) listOf(closer.last()) + sizes else sizes).mapNotNull { size -> place(idea, size, need, margin)?.let { size to it } }
-            // The smallest, unless a larger one saves a cut.
-            val (size, place) = fits.minByOrNull { (size, place) -> place.cuts + size } ?: continue
-            return scored(idea, size, place, need, share)
+        val usual = if (small) listOf(closer.last()) + sizes else sizes
+        val large = if (landscape && idea.about < About.GAZE) LARGE else emptyList()
+        for ((need, margin, sizes) in listOf(
+            Triple(whole, MARGIN, usual), Triple(whole, TIGHT_MARGIN, usual), Triple(idea.box, MARGIN, usual), Triple(idea.box, TIGHT_MARGIN, usual),
+            Triple(idea.box, MARGIN, large), Triple(idea.box, TIGHT_MARGIN, large),
+        )) {
+            val fits = sizes.mapNotNull { size -> place(idea, size, need, margin, away)?.let { size to it } }
+            // The smallest, or in a landscape the nearest to the aim, unless another one saves a cut.
+            val (size, place) = fits.minByOrNull { (size, place) -> place.cuts + if (landscape && size > closer.last()) abs(size - aim) else size } ?: continue
+            return scored(idea, size, place, need, share, away)
         }
         val need = heart(idea, closer[0])
-        return scored(idea, closer[0], place(idea, closer[0], need, MARGIN)!!, need, share)
+        return place(idea, closer[0], need, MARGIN, away)?.let { scored(idea, closer[0], it, need, share, away) }
     }
 
-    private fun scored(idea: Idea, size: Float, place: Place, need: Box, share: Float): Fit {
+    private fun scored(idea: Idea, size: Float, place: Place, need: Box, share: Float, away: List<Frame>): Fit {
         // Against an average frame of the same size, so wide does not win by being wide.
         val chance = gaze.chance(size)
         val gain = (gaze.held(place.x, place.y, size) - chance) / (1 - chance)
         val weight = idea.about.weight * if (idea.about == About.PERSON && idea.face == null) 0.7f else 1f
-        val score = gain + weight * min(1f, share / 0.1f) - 0.08f * min(place.cuts, 2f)
+        var score = gain + weight * min(1f, share / 0.1f) - 0.08f * min(place.cuts, 2f)
+        if (landscape) score -= TO_MIDDLE * offMiddle(place.x, place.y, size)
+        if (away.isNotEmpty()) score -= place.land
         return Fit(idea, Frame(place.x + size / 2, place.y + size / 2, size), need, score)
     }
 
+    private fun offMiddle(x: Float, y: Float, size: Float) = hypot(x + size / 2 - 0.5f, y + size / 2 - 0.5f)
+
     /** What a frame of [size] must hold when the whole idea is too big for it: head and chest, or what draws the eye most. */
     private fun heart(idea: Idea, size: Float): Box {
+        if (landscape) return stretch(idea, 0.41f * size)
         val b = if (idea.face != null) bust(idea.face)
         else if (idea.about == About.PERSON) idea.parts.filter { it.kind == "person" }.maxBy { it.box.area }.box.run { Box(left, top, right, top + 0.4f * high) }
         else {
             val (x, y) = idea.peak ?: gaze.cells(idea.box).maxBy { gaze.map.px[it] }.let { (it % CELLS).toFloat() / CELLS to (it / CELLS).toFloat() / CELLS }
-            Box(x - 0.1f, y - 0.1f, x + 0.1f, y + 0.1f).clipped()
+            spot(x, y)
         }
         val most = 0.41f * size
         return Box(max(b.left, b.cx - most), max(b.top, b.cy - most), min(b.right, b.cx + most), min(b.bottom, b.cy + most))
     }
 
-    /** The best spot for a frame of [size] that holds [need], or null when it does not fit. */
-    private fun place(idea: Idea, size: Float, need: Box, margin: Float): Place? {
+    /** The idea's box, but where it is longer than twice [half] only that much of it, around the part people look at. */
+    private fun stretch(idea: Idea, half: Float): Box {
+        val b = idea.box
+        val chest = idea.face?.let(::bust)
+        fun part(from: Float, to: Float, middle: Float) =
+            if (to - from <= 2 * half) from to to else max(from + half, min(middle, to - half)).let { it - half to it + half }
+        val (left, right) = part(b.left, b.right, chest?.cx ?: gaze.median(b) { it % CELLS })
+        val (top, bottom) = part(b.top, b.bottom, chest?.cy ?: if (idea.about == About.PERSON) b.top else gaze.median(b) { it / CELLS })
+        return Box(left, top, right, bottom)
+    }
+
+    /** The best spot for a frame of [size] that holds [need] and differs from those in [away], or null when there is none. */
+    private fun place(idea: Idea, size: Float, need: Box, margin: Float, away: List<Frame> = emptyList()): Place? {
         val m = margin * size
         fun spots(from: Float, to: Float): List<Float>? {
             val low = max(0f, from - m)
@@ -287,13 +442,16 @@ private class Layout(val gaze: Gaze, val groups: List<List<Part>>, val closer: L
         val cy = idea.face?.cy ?: need.cy
         var best: Place? = null
         for (y in ys) for (x in xs) {
+            if (away.any { overlap(Frame(x + size / 2, y + size / 2, size), it) > 0.45f }) continue
             val cuts = others.sumOf {
                 val part = it.shared(x, y, x + size, y + size) / it.area
                 (min(part, 1 - part) / 0.15f - 0.2f).coerceIn(0f, 1f).toDouble() // a sliver in or out hardly counts
             }.toFloat()
             val offLine = across.minOf { abs((need.cx - x) / size - it) } + down.minOf { abs((cy - y) / size - it) }
-            val cost = 0.5f * offLine - gaze.held(x, y, size) + cuts
-            if (best == null || cost < best.cost) best = Place(x, y, cost, cuts)
+            val ground = if (idea.face == null) land?.cost(x, y, size) ?: 0f else 0f
+            val pull = if (landscape) TO_MIDDLE * offMiddle(x, y, size) + 0.2f * offLine else 0.5f * offLine
+            val cost = pull - gaze.held(x, y, size) + cuts + ground
+            if (best == null || cost < best.cost) best = Place(x, y, cost, cuts, ground)
         }
         return best
     }
