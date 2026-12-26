@@ -36,8 +36,10 @@ It is built for phone processors only (`arm64-v8a` and `armeabi-v7a`), so it doe
 The app is written to `app/build/outputs/apk/debug/app-debug.apk`. To install it on a connected phone:
 
 ```bash
-./gradlew installDebug
+./gradlew installRelease
 ```
+
+Use this one to try the app or time it. A debug build finds frames more slowly. For now it is signed with your debug key, so replace that before sharing the app.
 
 It needs Android 11 or newer. It works best on phones that let apps use the ultra-wide lens; on others, the wide view is 1× and every frame is closer than that. Guidance needs a motion sensor (gyroscope), which most phones have.
 
@@ -56,7 +58,7 @@ Once the wide view is steady, three small models look at it: one finds what draw
 
 Frames wider than 1× are taken by zooming the ultra-wide camera, closer ones by the main camera. The app follows the frames with a small brightness grid of each camera image, so the models only run again when the scene changes. It remembers them as directions in the room, using the motion sensor, so it can still point to them after the zoom changes.
 
-If the models do not work on a phone, the app finds one frame from the brightness grid alone.
+If the models fail, the app says so and finds one frame from the brightness grid alone. It tries the models once more for the next scene, then stays with the simple way until it is reopened.
 
 | File | What it does |
 |---|---|

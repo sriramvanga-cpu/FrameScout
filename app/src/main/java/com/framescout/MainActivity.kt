@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var numbers: List<Button> // on the corner of each frame, to choose it
 
     private val analysisThread = Executors.newSingleThreadExecutor()
-    private val eyes by lazy { Eyes(assets) } // only for [analysisThread]
+    private val eyes by lazy { Eyes(assets) { runOnUiThread { say(R.string.models_failed, holdMs = 5000) } } } // only for [analysisThread]
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private var starting = false
     private var camera: Camera? = null
@@ -275,18 +275,30 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         chosen = -1
         targets = emptyList()
         if (camera == null) return
-        if (button < 0) showZoom(-1) else zooms.check(R.id.wide)
+        if (button < 0) showZoom(-1) else tapWide()
+    }
+
+    /** Not zooms.check(), which also reports the old button and so would switch cameras on the way. */
+    private fun tapWide() {
+        findViewById<RadioButton>(R.id.wide).isChecked = true
     }
 
     private fun analyse(image: ImageProxy) {
         val facing = rotation // now, because the models take longer than the phone holds still
         val current = scout
         var luma: Luma? = null
+        var lookedAt = 0L
         val frames = image.use {
             if (!scouting) return@use emptyList()
-            luma = it.planes[0].run { toLuma(buffer, it.width, it.height, rowStride, pixelStride) }
-            current.next(luma) { eyes.look(it) }
+            val shot = it.planes[0].run { toLuma(buffer, it.width, it.height, rowStride, pixelStride) }
+            luma = shot
+            current.next(shot) {
+                // The old frames belong to another scene, and choosing new ones takes a while.
+                runOnUiThread { if (current === scout) showScouting(emptyList(), emptyList(), shot, facing, R.string.choosing) }
+                eyes.look(it).also { lookedAt = SystemClock.elapsedRealtime() }
+            }
         }
+        if (lookedAt > 0) Log.i(TAG, "Choosing frames ${SystemClock.elapsedRealtime() - lookedAt} ms")
         val picks = current.picked
         runOnUiThread { if (current === scout) showScouting(frames, picks, luma, facing) }
     }
@@ -298,7 +310,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     /** Shows the suggested frames in the wide view, and remembers where in the room they are. */
-    private fun showScouting(frames: List<Frame>, picks: List<Pick>, luma: Luma?, now: FloatArray?) {
+    private fun showScouting(frames: List<Frame>, picks: List<Pick>, luma: Luma?, now: FloatArray?, noneYet: Int = R.string.looking) {
         val cam = camera ?: return
         if (isDestroyed) return
         // Turning from one landscape side to the other does not recreate the activity.
@@ -333,7 +345,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (SystemClock.elapsedRealtime() < messageUntil) return
         say(
             when {
-                frames.isEmpty() -> getString(R.string.looking)
+                frames.isEmpty() -> getString(noneYet)
                 chosen < 0 -> getString(R.string.found_several, frames.size)
                 else -> {
                     val fits = zoomName(widest / picks[chosen].frame.size)
@@ -344,6 +356,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     private fun choose(number: Int) {
+        if (number !in picked.indices) return // the frames changed between the touch and this call
         chosen = number
         showChoice()
     }
@@ -469,7 +482,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 else -> {
                     Log.w(TAG, "Zoom to $ratio failed", failure)
                     // If going wide failed, showScouting tries again on the next image.
-                    if (button < 0) resume() else zooms.check(R.id.wide)
+                    if (button < 0) resume() else tapWide()
                 }
             }
         }, mainExecutor)

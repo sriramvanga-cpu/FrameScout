@@ -12,6 +12,10 @@ android {
         versionName = "0.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones only; each extra kind adds about 9 MB
     }
+    buildTypes {
+        // shortcut: signed with the debug key so it installs over a debug build, use a key of your own before sharing the app
+        release { signingConfig = signingConfigs.getByName("debug") }
+    }
 }
 
 dependencies {

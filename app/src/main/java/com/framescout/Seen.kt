@@ -46,33 +46,32 @@ fun gazeInput(p: Picture): FloatBuffer {
 /** YOLOX takes the picture in the top left corner of a grey square, pixel by pixel in blue, green, red. */
 fun thingsInput(p: Picture): FloatBuffer {
     val at = p.letterbox(THINGS_SIDE, 114f)
-    return input(3 * THINGS_SIDE * THINGS_SIDE) { at(it / 3, 2 - it % 3) }
+    return input(at.size) { at[it - it % 3 + 2 - it % 3] }
 }
 
 /** YuNet takes the picture in the top left corner of a black square, plane by plane in blue, green, red. */
 fun facesInput(p: Picture): FloatBuffer {
     val at = p.letterbox(FACES_SIDE, 0f)
     val cells = FACES_SIDE * FACES_SIDE
-    return input(3 * cells) { at(it % cells, 2 - it / cells) }
+    return input(at.size) { at[it % cells * 3 + 2 - it / cells] }
 }
 
 private inline fun input(size: Int, value: (Int) -> Float): FloatBuffer {
     val out = ByteBuffer.allocateDirect(4 * size).order(ByteOrder.nativeOrder()).asFloatBuffer()
-    for (i in 0 until size) out.put(i, value(i))
+    out.put(FloatArray(size) { value(it) }).rewind() // in one go, as a call per number is slow in a debug build
     return out
 }
 
 /** The size the picture has inside a letterbox of [side]. */
 private fun Picture.inside(side: Int) = max(w, h).let { w * side / it to h * side / it }
 
-private fun Picture.letterbox(side: Int, filler: Float): (Int, Int) -> Float {
+/** The picture in the top left corner of a square of [filler]. Red, green, blue in turn, 0..255. */
+private fun Picture.letterbox(side: Int, filler: Float): FloatArray {
     val (wide, high) = inside(side)
     val rgb = resized(wide, high)
-    return { cell, colour ->
-        val x = cell % side
-        val y = cell / side
-        if (x < wide && y < high) rgb[(y * wide + x) * 3 + colour] else filler
-    }
+    val out = FloatArray(3 * side * side) { filler }
+    for (y in 0 until high) rgb.copyInto(out, 3 * y * side, 3 * y * wide, 3 * (y + 1) * wide)
+    return out
 }
 
 /** Averages the pixels under each new one, so fine texture does not turn into noise. Red, green, blue in turn, 0..255. */

@@ -26,6 +26,28 @@ class SeenTest {
         val faces = facesInput(red)
         val plane = FACES_SIDE * FACES_SIDE
         assertArrayEquals(floatArrayOf(0f, 255f, 0f), floatArrayOf(faces[0], faces[2 * plane], faces[2 * plane + 480]), 0.001f)
+        assertEquals(0, faces.position()) // the models read from here
+    }
+
+    @Test fun aLetterboxKeepsEveryPixelInItsPlace() {
+        val p = Picture(FACES_SIDE, 2, IntArray(2 * FACES_SIDE) { if (it == FACES_SIDE + 3) 0x0A141E else 0 })
+        val faces = facesInput(p)
+        val at = List(faces.limit()) { it }.filter { faces[it] != 0f }
+        val plane = FACES_SIDE * FACES_SIDE
+        assertEquals(List(3) { it * plane + FACES_SIDE + 3 }, at)
+        assertEquals(listOf(30f, 20f, 10f), at.map { faces[it] })
+    }
+
+    @Test fun theModelsGetASecondChanceButNotAThird() {
+        var told = 0
+        val attempts = Attempts { told++ }
+        fun fail() = attempts.next<Int> { throw OutOfMemoryError() }
+        assertNull(fail())
+        assertEquals(7, attempts.next { 7 })
+        assertNull(fail())
+        assertNull(fail())
+        assertNull(attempts.next { 7 })
+        assertEquals(3, told)
     }
 
     @Test fun aThingFoundFromTwoCellsIsReportedOnceInTheRightPlace() {
