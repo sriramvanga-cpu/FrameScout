@@ -2,7 +2,7 @@
 
 An Android camera app that helps you compose a photo before you take it. It finds up to three good frames through the ultra-wide lens, then guides you to the one you choose, at the zoom that fits it.
 
-> **Status:** early version (0.1). **This version has not been run on a phone.** It passes its automated tests, and the way it chooses frames was checked on 157 test pictures on a computer. An older version, with simpler guidance and no models, was tried on one phone, a Samsung Galaxy M34. See [Known limits](#known-limits).
+> **Status:** early version (0.1). It has been tried briefly on one phone, a Samsung Galaxy M34, at one indoor scene. It passes its automated tests, and the way it chooses frames was checked on 157 test pictures on a computer. See [Known limits](#known-limits).
 
 ## Using it
 
@@ -74,8 +74,8 @@ If the models fail, the app says so and finds one frame from the brightness grid
 
 Not yet tried on a phone:
 
-- How long the models and the choice of frames take.
-- Switching cameras and zooming to an exact frame.
+- Taking a photo, and following the guide until the frame turns green.
+- People, outdoor views and holding the phone sideways.
 - How good photos from the zoomed ultra-wide camera look. In the test pictures, seven in ten first frames were wider than 1× and would use it.
 
 Known from the test pictures, which were judged by AI and not by people:
@@ -89,6 +89,9 @@ Known from the test pictures, which were judged by AI and not by people:
 
 In use:
 
+- On the Galaxy M34, the first frame appears about 2 seconds after opening the app. Finding frames in a new scene takes about 0.4 seconds once the view is steady.
+- Suggestions can keep changing while the phone is hand-held, and two frames can overlap a lot.
+- The zoom buttons can partly cover the number of a frame that sits low.
 - When a scene is lost and found again, the suggestions can change.
 - Guidance follows turning and tilting, not walking. If you move to another spot, tap **Wide** and find the frame again.
 

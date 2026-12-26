@@ -4,14 +4,13 @@ import android.content.res.AssetManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
-import org.tensorflow.lite.Interpreter
-import java.io.FileInputStream
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.CompiledModel
 import java.nio.FloatBuffer
-import java.nio.channels.FileChannel
 
 /** Runs the models on the phone. Slow, so only for a background thread, and always the same one. */
 class Eyes(private val assets: AssetManager, private val onFail: () -> Unit) {
-    private var models = emptyList<Interpreter>()
+    private var models = emptyList<CompiledModel>()
     private val attempts = Attempts {
         Log.e(TAG, "Models failed", it)
         close() // loaded afresh if there is a next time
@@ -39,19 +38,18 @@ class Eyes(private val assets: AssetManager, private val onFail: () -> Unit) {
         seen
     }
 
-    private fun load(name: String): Interpreter {
-        val file = assets.openFd(name).use {
-            FileInputStream(it.fileDescriptor).channel.map(FileChannel.MapMode.READ_ONLY, it.startOffset, it.declaredLength)
-        }
-        // XNNPACK refused two of these models on a Pixel 8a, and on a Mac it made UniSal slower and take 800 MB.
-        // Two threads, because mid-range phones have two fast cores and waiting for a slow one costs more.
-        return Interpreter(file, Interpreter.Options().setUseXNNPACK(false).setNumThreads(2))
-    }
+    // Two threads, because mid-range phones have two fast cores and waiting for a slow one costs more.
+    // LiteRT's older Interpreter would keep its fast code (XNNPACK) on one thread, whatever number it is given.
+    private fun load(name: String) = CompiledModel.create(assets, name, CompiledModel.Options(Accelerator.CPU).apply {
+        cpuOptions = CompiledModel.CpuOptions(numThreads = 2)
+    })
 
-    private fun run(model: Interpreter, input: FloatBuffer): List<FloatArray> {
-        val outputs = List(model.outputTensorCount) { FloatBuffer.allocate(model.getOutputTensor(it).numElements()) }
-        model.runForMultipleInputsOutputs(arrayOf(input), outputs.indices.associateWith { outputs[it] })
-        return outputs.map { it.array() }
+    private fun run(model: CompiledModel, input: FloatBuffer): List<FloatArray> {
+        val into = model.createInputBuffers()
+        val out = model.createOutputBuffers()
+        into[0].writeFloat(FloatArray(input.remaining()).also { input.get(it) })
+        model.run(into, out)
+        return out.map { it.readFloat() }.also { (into + out).forEach { it.close() } }
     }
 
     fun close() {

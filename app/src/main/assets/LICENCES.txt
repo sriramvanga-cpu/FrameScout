@@ -2,9 +2,10 @@ FrameScout includes these works by others. All run on the phone, offline.
 
 UniSal, finds what draws the eye (assets/unisal_fp16.tflite)
   Richard Droste, Jianbo Jiao and J. Alison Noble, https://github.com/rdroste/unisal
-  Converted by https://huggingface.co/litert-community/UniSal-Saliency-LiteRT, not changed since
+  Converted by https://huggingface.co/litert-community/UniSal-Saliency-LiteRT, changed since: its last filter (41x41)
+  is folded into the enlargement before it, which gives the same answers sooner
   Apache License 2.0
-  sha256 60121fd9701d474e130f7ac6c2a45bdf48390c6157f640ff5ac01f22f7a0fe65
+  sha256 210521919fcae5af3f9ada611c04f3a9c1e31352ffe67c56fb36cb63fb3f1faf
 
 YOLOX-Tiny, finds things (assets/yolox_tiny.tflite)
   Copyright (c) 2021-2022 Megvii Inc. All rights reserved. https://github.com/Megvii-BaseDetection/YOLOX

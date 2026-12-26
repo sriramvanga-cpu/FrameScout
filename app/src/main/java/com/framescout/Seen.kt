@@ -140,8 +140,7 @@ fun findSun(p: Picture): Thing? {
     var sun: Thing? = null
     for (start in light.px.indices) {
         if (done[start] || light.px[start] <= bright) continue
-        val patch = light.patch(start, bright)
-        for (i in patch) done[i] = true
+        val patch = light.patch(start, bright, done)
         val left = patch.minOf { it % w }
         val right = patch.maxOf { it % w } + 1
         val top = patch.minOf { it / w }
@@ -155,7 +154,7 @@ fun findSun(p: Picture): Thing? {
         val around = (max(0, top - away) until min(h, bottom + away)).flatMap { y -> (max(0, left - away) until min(w, right + away)).map { y * w + it } }
             .filter { it !in inPatch }
         fun List<Int>.mean(of: Luma) = sumOf { of.px[it].toDouble() } / size
-        if (patch.mean(light) - around.mean(light) <= 20 || around.mean(red) - around.mean(blue) <= 60) continue
+        if (patch.asList().mean(light) - around.mean(light) <= 20 || around.mean(red) - around.mean(blue) <= 60) continue
         largest = patch.size
         // A little more than the disc, for its glow.
         sun = Thing("sun", 1f, left.toFloat() / w - 0.02f, top.toFloat() / h - 0.02f, right.toFloat() / w + 0.02f, bottom.toFloat() / h + 0.02f)
@@ -163,27 +162,46 @@ fun findSun(p: Picture): Thing? {
     return sun
 }
 
-/** Cells above [limit] that touch each other, from [start] on. */
-fun Luma.patch(start: Int, limit: Float): List<Int> {
-    val found = mutableListOf(start)
-    val seen = BooleanArray(px.size).also { it[start] = true }
+/** Cells above [limit] that touch each other, from [start] on. Skips cells already [seen] and marks the ones it finds. */
+fun Luma.patch(start: Int, limit: Float, seen: BooleanArray = BooleanArray(px.size)): IntArray {
+    var found = IntArray(64)
+    var size = 1
+    found[0] = start
+    seen[start] = true
     var next = 0
-    while (next < found.size) {
+    while (next < size) {
         val i = found[next++]
         for (y in max(0, i / w - 1)..min(h - 1, i / w + 1)) for (x in max(0, i % w - 1)..min(w - 1, i % w + 1)) {
             val j = y * w + x
-            if (!seen[j] && px[j] > limit) { seen[j] = true; found += j }
+            if (!seen[j] && px[j] > limit) {
+                seen[j] = true
+                if (size == found.size) found = found.copyOf(2 * size)
+                found[size++] = j
+            }
         }
     }
-    return found
+    return found.copyOf(size)
 }
 
 /** Averages each cell with its neighbours, by [weights] with the cell itself in the middle. Mirrors the picture at its border. */
 fun Luma.blurred(weights: FloatArray): Luma {
     val r = weights.size / 2
     fun mirrored(i: Int, size: Int) = abs(i).let { if (it < size) it else 2 * size - 2 - it }
-    val across = Luma(w, h, FloatArray(px.size) { i -> weights.indices.sumOf { (weights[it] * this[mirrored(i % w + it - r, w), i / w]).toDouble() }.toFloat() })
-    return Luma(w, h, FloatArray(px.size) { i -> weights.indices.sumOf { (weights[it] * across[i % w, mirrored(i / w + it - r, h)]).toDouble() }.toFloat() })
+    val columns = IntArray(w + weights.size) { x -> mirrored(x - r, w) }
+    val rows = IntArray(h + weights.size) { y -> mirrored(y - r, h) }
+    val across = FloatArray(px.size)
+    for (y in 0 until h) for (x in 0 until w) {
+        var sum = 0.0
+        for (k in weights.indices) sum += (weights[k] * px[y * w + columns[x + k]]).toDouble()
+        across[y * w + x] = sum.toFloat()
+    }
+    val down = FloatArray(px.size)
+    for (y in 0 until h) for (x in 0 until w) {
+        var sum = 0.0
+        for (k in weights.indices) sum += (weights[k] * across[rows[y + k] * w + x]).toDouble()
+        down[y * w + x] = sum.toFloat()
+    }
+    return Luma(w, h, down)
 }
 
 /** Both detectors give a box as its middle and the logarithm of its size, in grid cells. */
