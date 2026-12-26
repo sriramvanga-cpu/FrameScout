@@ -15,8 +15,12 @@ class Luma(val w: Int, val h: Int, val px: FloatArray) {
 /** A region of the wide view with the same proportions; all values are fractions of its width/height. */
 data class Frame(val cx: Float, val cy: Float, val size: Float)
 
-/** How far off centre still counts as lined up, as a share of the photo. Looser once lined up, so it does not flicker. */
-fun slack(linedUp: Boolean) = if (linedUp) 0.1f else 0.08f
+/**
+ * How far off centre still counts as lined up, as a share of a photo that takes in [size] of the wide view.
+ * Less than the room frames leave around things. A nearly full frame is never far off, so there it is half of the furthest it can be.
+ * Looser once lined up, so it does not flicker.
+ */
+fun slack(linedUp: Boolean, size: Float) = min(0.05f, (1 / size - 1) / 4) * if (linedUp) 1.25f else 1f
 
 /** Block-averages a camera Y plane so its longer side is about 80 cells. */
 fun toLuma(y: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): Luma {

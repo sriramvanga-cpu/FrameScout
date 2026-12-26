@@ -118,9 +118,11 @@ class ScoutTest {
     }
 
     @Test fun liningUpNeverUndoesTheComposition() {
-        assertTrue(slack(linedUp = false) < slack(linedUp = true))
-        // A subject on a third is 0.17 off centre, so that much slack would lose it.
-        assertTrue(slack(linedUp = true) < 0.15f)
+        for (size in listOf(0.293f, 0.45f, 0.586f, 0.7f, LARGEST)) {
+            assertTrue(slack(linedUp = false, size) < slack(linedUp = true, size))
+            // Frames leave 0.08 around what they hold, so more than that would cut it.
+            assertTrue(slack(linedUp = true, size) < 0.08f)
+        }
     }
 
     @Test fun onlySubjectModeChasesAThingThatStandsOut() {

@@ -47,6 +47,23 @@ class AimTest {
         }
     }
 
+    @Test fun aFrameOfAnySizeFillsThePhotoOnceLinedUp() {
+        val still = phone(0.0, 0.0)
+        for (size in listOf(0.85f, 0.7f, 0.586f, 0.45f, 0.293f)) {
+            val furthest = 1 - size / 2 // touching the right border
+            val aim = middle(furthest, size, wide.x)
+            val turned = phone(degrees(aim - 0.5f, wide.x), 0.0)
+            val photo = Reach(wide.x * size, wide.y * size)
+            val (left, right) = listOf(furthest - size / 2, 1f).map { toPicture(toRoom(it, 0.5f, wide, still, 0), photo, turned, 0).first }
+            assertEquals("$size: $left to $right", 1f, left + right, 0.001f)
+            assertTrue("$size: $left to $right", left in -0.001f..0.2f)
+            // Turning to it is needed before it counts as lined up.
+            val before = toPicture(toRoom(aim, 0.5f, wide, still, 0), photo, still, 0).first - 0.5f
+            assertTrue("$size: $before", before > slack(false, size))
+        }
+        assertEquals(0.5f, middle(0.5f, 0.8f, wide.x), 0.0001f)
+    }
+
     @Test fun zoomingInMovesTheFrameAwayFromTheMiddle() {
         val still = phone(20.0, -10.0, 0, 7.0)
         val (x, y) = toPicture(toRoom(0.6f, 0.3f, wide, still, 0), one, still, 0)

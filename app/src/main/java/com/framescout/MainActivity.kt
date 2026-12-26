@@ -324,8 +324,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (still || targets.isEmpty()) {
                 val dx = frames[0].cx - picks[0].frame.cx
                 val dy = frames[0].cy - picks[0].frame.cy
+                val wide = reach().at(widest)
                 targets = picks.map { pick ->
-                    pick.closer.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
+                    pick.closer.map { toRoom(middle(it.cx + dx, it.size, wide.x), middle(it.cy + dy, it.size, wide.y), wide, now, turns()) }
                 }
             }
         }
@@ -381,7 +382,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (!aiming || now == null || target == null) return
         val (cx, cy) = toPicture(target, reach().at(zoom), now, turns())
         val frame = Frame(cx, cy, 1f)
-        val limit = slack(guide.ready)
+        val limit = slack(guide.ready, widest / zoom)
         val x = cx - 0.5f
         val y = cy - 0.5f
         val ready = abs(x) <= limit && abs(y) <= limit && abs(guide.roll) <= if (guide.ready) 3 else 2

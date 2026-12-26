@@ -1,6 +1,8 @@
 package com.framescout
 
+import kotlin.math.atan
 import kotlin.math.hypot
+import kotlin.math.tan
 
 /**
  * Half the width and half the height of what the camera sees one metre away.
@@ -8,6 +10,16 @@ import kotlin.math.hypot
  */
 data class Reach(val x: Float, val y: Float) {
     fun at(zoom: Float) = Reach(x / zoom, y / zoom)
+}
+
+/**
+ * Where to aim along one side of the picture for a frame of [size] around [at].
+ * The flat picture stretches what is far out, so the frame's middle by angle is nearer the centre, and aiming there keeps both its edges in the photo.
+ */
+fun middle(at: Float, size: Float, reach: Float): Float {
+    val from = atan((2 * at - 1 - size) * reach)
+    val to = atan((2 * at - 1 + size) * reach)
+    return 0.5f + tan((from + to) / 2) / reach / 2
 }
 
 // Android's rotation matrix turns device directions into room directions. The back camera looks along -z.
