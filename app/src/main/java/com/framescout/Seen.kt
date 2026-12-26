@@ -3,17 +3,24 @@ package com.framescout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** A recognised thing in the wide view: what it is, how sure, and its edges as fractions of the view (can poke out of it). */
-data class Thing(val kind: String, val sure: Float, val left: Float, val top: Float, val right: Float, val bottom: Float)
+/**
+ * A recognised thing in the wide view: what it is, how sure, and its edges as fractions of the view (can poke out of it).
+ * [turn] is for faces: how far the nose is right of the middle of the eyes, in face widths, so above 0 it looks right.
+ */
+data class Thing(
+    val kind: String, val sure: Float, val left: Float, val top: Float, val right: Float, val bottom: Float, val turn: Float = 0f,
+)
 
-/** What the models see in one wide view. [gaze] is how much each spot draws the eye, 1 at the strongest; it covers the whole view. */
-class Seen(val gaze: Luma, val things: List<Thing>, val faces: List<Thing>)
+/** What is in one wide view. [gaze] is how much each spot draws the eye, 1 at the strongest; it covers the whole view. */
+class Seen(val gaze: Luma, val things: List<Thing>, val faces: List<Thing>, val sun: Thing? = null)
 
 /** An upright colour picture, one 0xRRGGBB number per pixel. */
 class Picture(val w: Int, val h: Int, val px: IntArray)
@@ -112,9 +119,72 @@ fun readFaces(out: List<FloatArray>, p: Picture, atLeast: Float = 0.8f): List<Th
     for ((level, stride) in listOf(8, 16, 32).withIndex()) for (i in out[level].indices) {
         val sure = sqrt(out[level][i] * out[3 + level][i])
         val across = FACES_SIDE / stride
-        if (sure >= atLeast) found += p.thing("face", sure, FACES_SIDE, stride, i % across, i / across, out[6 + level], 4 * i)
+        if (sure < atLeast) continue
+        val face = p.thing("face", sure, FACES_SIDE, stride, i % across, i / across, out[6 + level], 4 * i)
+        val (eye, otherEye, nose) = List(3) { out[9 + level][10 * i + 2 * it] } // how far right, in cells
+        found += face.copy(turn = (nose - (eye + otherEye) / 2) / exp(out[6 + level][4 * i + 2]))
     }
     return found.withoutRepeats(0.3f)
+}
+
+/** A low sun: a small, round, very bright patch, clearly brighter than the strongly orange sky around it. */
+fun findSun(p: Picture): Thing? {
+    val w = (p.w * 320f / max(p.w, p.h)).roundToInt()
+    val h = (p.h * 320f / max(p.w, p.h)).roundToInt()
+    val rgb = p.resized(w, h)
+    // Slightly blurred, so a single bright pixel is not taken for the brightest patch.
+    val (red, green, blue) = List(3) { c -> Luma(w, h, FloatArray(w * h) { rgb[3 * it + c] }).blurred(floatArrayOf(0.25f, 0.5f, 0.25f)) }
+    val light = Luma(w, h, FloatArray(w * h) { 0.3f * red.px[it] + 0.59f * green.px[it] + 0.11f * blue.px[it] })
+    val bright = light.px.max() - 12
+    val done = BooleanArray(w * h)
+    var largest = 0
+    var sun: Thing? = null
+    for (start in light.px.indices) {
+        if (done[start] || light.px[start] <= bright) continue
+        val patch = light.patch(start, bright)
+        for (i in patch) done[i] = true
+        val left = patch.minOf { it % w }
+        val right = patch.maxOf { it % w } + 1
+        val top = patch.minOf { it / w }
+        val bottom = patch.maxOf { it / w } + 1
+        val wide = right - left
+        val high = bottom - top
+        if (min(wide, high) < 6 || max(wide, high) > 29 || max(wide, high) >= 2 * min(wide, high)) continue
+        if (patch.size <= largest || patch.size < 0.5f * wide * high) continue
+        val away = (1.2f * max(wide, high)).toInt()
+        val inPatch = patch.toSet()
+        val around = (max(0, top - away) until min(h, bottom + away)).flatMap { y -> (max(0, left - away) until min(w, right + away)).map { y * w + it } }
+            .filter { it !in inPatch }
+        fun List<Int>.mean(of: Luma) = sumOf { of.px[it].toDouble() } / size
+        if (patch.mean(light) - around.mean(light) <= 20 || around.mean(red) - around.mean(blue) <= 60) continue
+        largest = patch.size
+        // A little more than the disc, for its glow.
+        sun = Thing("sun", 1f, left.toFloat() / w - 0.02f, top.toFloat() / h - 0.02f, right.toFloat() / w + 0.02f, bottom.toFloat() / h + 0.02f)
+    }
+    return sun
+}
+
+/** Cells above [limit] that touch each other, from [start] on. */
+fun Luma.patch(start: Int, limit: Float): List<Int> {
+    val found = mutableListOf(start)
+    val seen = BooleanArray(px.size).also { it[start] = true }
+    var next = 0
+    while (next < found.size) {
+        val i = found[next++]
+        for (y in max(0, i / w - 1)..min(h - 1, i / w + 1)) for (x in max(0, i % w - 1)..min(w - 1, i % w + 1)) {
+            val j = y * w + x
+            if (!seen[j] && px[j] > limit) { seen[j] = true; found += j }
+        }
+    }
+    return found
+}
+
+/** Averages each cell with its neighbours, by [weights] with the cell itself in the middle. Mirrors the picture at its border. */
+fun Luma.blurred(weights: FloatArray): Luma {
+    val r = weights.size / 2
+    fun mirrored(i: Int, size: Int) = abs(i).let { if (it < size) it else 2 * size - 2 - it }
+    val across = Luma(w, h, FloatArray(px.size) { i -> weights.indices.sumOf { (weights[it] * this[mirrored(i % w + it - r, w), i / w]).toDouble() }.toFloat() })
+    return Luma(w, h, FloatArray(px.size) { i -> weights.indices.sumOf { (weights[it] * across[i % w, mirrored(i / w + it - r, h)]).toDouble() }.toFloat() })
 }
 
 /** Both detectors give a box as its middle and the logarithm of its size, in grid cells. */

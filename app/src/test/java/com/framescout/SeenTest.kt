@@ -2,6 +2,7 @@ package com.framescout
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.ln
@@ -50,8 +51,22 @@ class SeenTest {
         out[2][cell] = 0.9f
         out[5][cell] = 0.9f
         floatArrayOf(0.5f, 0f, ln(2f), ln(2f)).copyInto(out[8], 4 * cell)
+        floatArrayOf(0f, 0f, 1f, 0f, 0.9f, 0.5f).copyInto(out[11], 10 * cell) // eyes at 0 and 1, nose at 0.9
         val f = readFaces(out, red).single()
         assertArrayEquals(floatArrayOf(208 / 480f, 0.45f, 272 / 480f, 0.55f), floatArrayOf(f.left, f.top, f.right, f.bottom), 0.001f)
+        assertEquals(0.2f, f.turn, 0.001f)
+    }
+
+    @Test fun onlyASmallRoundBrightSpotInAnOrangeSkyIsTheSun() {
+        fun sky(colour: Int, wide: Int) = Picture(320, 240, IntArray(320 * 240) {
+            val x = it % 320 - 100
+            val y = it / 320 - 60
+            if (x * x * 100 / (wide * wide) + y * y <= 100) 0xFFFFE0 else colour
+        })
+        val sun = findSun(sky(0xD08040, 10))!!
+        assertArrayEquals(floatArrayOf(90 / 320f, 50 / 240f, 111 / 320f, 71 / 240f), floatArrayOf(sun.left, sun.top, sun.right, sun.bottom), 0.026f)
+        assertNull(findSun(sky(0x8080A0, 10))) // a lamp in a grey room
+        assertNull(findSun(sky(0xD08040, 30))) // a bright cloud
     }
 
     @Test fun gazeIsOneAtItsStrongest() {
