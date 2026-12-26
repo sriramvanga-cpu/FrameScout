@@ -40,10 +40,20 @@ class Scout(private val mode: Mode, private val sizes: List<Float>) {
                 // Closer frames stay inside the one on screen, so zooming in never leads somewhere else.
                 Pick(frame, sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! })
             }
-        } else suggestFrames(seen, mode, sizes).sortedBy { it.frame.cx }
+        } else suggestFrames(seen, mode, sizes).map { it.snapped(sizes[0]) }.sortedBy { it.frame.cx }
         // Also without frames, so the models do not run again until the scene changes.
         return Tracker(now, picked.map { it.frame }).also { tracker = it }.frames
     }
+}
+
+/**
+ * A frame only just wider than [size], what 1x takes in, becomes that size, because the main camera usually takes better photos than the ultra-wide one.
+ * Of the 0.08 of the frame left free around things, a tenth less size leaves at least 0.03.
+ */
+private fun Pick.snapped(size: Float): Pick {
+    if (frame.size <= size || frame.size * 0.9f > size) return this
+    val snapped = frame.copy(size = size)
+    return Pick(snapped, closer.map { if (it == frame) snapped else it })
 }
 
 /** Compares each image with the one the suggestions were made on, so small errors never add up. */

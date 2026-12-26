@@ -11,7 +11,26 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Where to put square buttons of [side] so that all are inside a picture of [wide] by [high] and none covers another.
+ * Each goes as near to the place it [wanted] as it can, by the left and top of the button.
+ */
+fun apart(wanted: List<Pair<Float, Float>>, side: Float, wide: Float, high: Float): List<Pair<Float, Float>> {
+    val placed = mutableListOf<Pair<Float, Float>>()
+    for ((x, y) in wanted) {
+        val left = max(0f, min(x, wide - side))
+        val top = max(0f, min(y, high - side))
+        val near = placed.filter { abs(it.second - top) < side }.map { it.first }
+        val free = (listOf(left) + near.flatMap { listOf(it + side, it - side) })
+            .filter { spot -> spot == left || spot in 0f..wide - side }
+            .filter { spot -> near.none { abs(it - spot) < side - 0.5f } }
+        placed += (free.minByOrNull { abs(it - left) } ?: left) to top
+    }
+    return placed
+}
 
 /** Draws the frames the app suggests, each in its own colour (green when lined up) and, once zoomed in, the way to the chosen one. */
 class GuideView(context: Context, attrs: AttributeSet?) : View(context, attrs) {

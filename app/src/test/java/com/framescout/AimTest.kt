@@ -3,6 +3,7 @@ package com.framescout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.sin
@@ -78,6 +79,18 @@ class AimTest {
         for (up in listOf(60.0, 100.0)) assertTrue("$up", toPicture(target, one, phone(0.0, up), 0).second > 1)
         val behind = toPicture(target, one, phone(180.0, 0.0), 0)
         assertTrue("$behind", behind.first !in 0f..1f || behind.second !in 0f..1f)
+    }
+
+    @Test fun numberButtonsStayInsideThePictureAndApart() {
+        assertEquals(listOf(100f to 200f), apart(listOf(100f to 200f), 48f, 360f, 480f)) // left alone when it fits
+        val spots = listOf(-90f, 0f, 30f, 60f, 200f, 320f, 400f)
+        for (a in spots) for (b in spots) for (c in spots) for (y in listOf(-50f, 100f, 470f)) {
+            val placed = apart(listOf(a to y, b to y + 20, c to y), 48f, 360f, 480f)
+            for ((i, p) in placed.withIndex()) {
+                assertTrue("$a $b $c: $placed", p.first in 0f..312f && p.second in 0f..432f)
+                for (q in placed.take(i)) assertTrue("$a $b $c: $placed", abs(p.first - q.first) > 47 || abs(p.second - q.second) > 47)
+            }
+        }
     }
 
     @Test fun aSmallErrorInTheLensAngleStillLinesUp() {

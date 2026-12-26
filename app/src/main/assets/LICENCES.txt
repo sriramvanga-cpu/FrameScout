@@ -20,7 +20,8 @@ YuNet, finds faces (assets/yunet_fp16.tflite)
 
 LiteRT 2.5.0, runs the models
   Google LLC, https://github.com/google-ai-edge/LiteRT
-  Apache License 2.0. The works inside it are listed in THIRD_PARTY_NOTICE.txt of its Android package.
+  Apache License 2.0. The works inside it, and their licences, are in LITERT_NOTICES.txt beside this file,
+  which is THIRD_PARTY_NOTICE.txt of its Android package, unchanged.
 
 ================================================================================
                                  Apache License

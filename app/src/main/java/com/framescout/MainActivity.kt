@@ -372,17 +372,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         guide.invalidate()
         for ((i, usual) in closer.withIndex())
             findViewById<RadioButton>(if (usual == 1f) R.id.one else R.id.two).text = zoomName(zoomOf(i))
+        val picture = guide.rect(Frame(0.5f, 0.5f, 1f))
+        val side = numbers[0].layoutParams.height.toFloat()
+        // At the bottom of each frame, because the hint covers the top when the phone is sideways.
+        val places = apart(guide.frames.map { guide.rect(it) }.map { it.left - picture.left to it.bottom - side - picture.top }, side, picture.width(), picture.height())
         for ((i, number) in numbers.withIndex()) {
             val frame = guide.frames.getOrNull(i).takeIf { !aiming && guide.frames.size > 1 }
             number.visibility = if (frame == null) View.GONE else View.VISIBLE
             if (frame == null) continue
-            val corner = guide.rect(frame)
-            val side = number.layoutParams.height
-            number.translationX = corner.left
-            number.translationY = corner.bottom - side // sideways, the hint covers the top
-            // A small frame can share its corner with a large one.
-            for (other in numbers.take(i)) if (abs(number.translationX - other.translationX) < side && abs(number.translationY - other.translationY) < side)
-                number.translationX = other.translationX + side
+            number.translationX = picture.left + places[i].first
+            number.translationY = picture.top + places[i].second
             number.isSelected = i == chosen
             number.contentDescription = getString(R.string.frame_number, i + 1, guide.frames.size)
         }
