@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -20,6 +22,8 @@ import android.util.Size
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -55,8 +59,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var shutter: View
     private lateinit var modes: RadioGroup
     private lateinit var zooms: RadioGroup
+    private lateinit var numbers: List<Button> // on the corner of each frame, to choose it
 
     private val analysisThread = Executors.newSingleThreadExecutor()
+    private val eyes by lazy { Eyes(assets) } // only for [analysisThread]
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private var starting = false
     private var camera: Camera? = null
@@ -84,10 +90,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var taking = false
     private var startOverLater = false // switching cameras now would lose the photo being taken
 
-    private var rotation: FloatArray? = null
+    @Volatile private var rotation: FloatArray? = null
     private var lastRotation: FloatArray? = null // at the previous image
-    private var picked = emptyList<Frame>()
-    private var targets = emptyList<FloatArray>() // room directions of [picked]
+    private var picked = emptyList<List<Frame>>()
+    private var chosen = -1 // which of [picked]
+    private var targets = emptyList<List<FloatArray>>() // room directions of [picked]
 
     private val askForCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -102,6 +109,21 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         shutter.setOnClickListener { takePhoto() }
         modes = findViewById(R.id.modes)
         zooms = findViewById(R.id.zooms)
+        guide.onChoose = ::choose
+        numbers = GuideView.COLOURS.mapIndexed { i, colour ->
+            Button(this).apply {
+                text = "${i + 1}"
+                textSize = 20f
+                setTextColor(Color.BLACK)
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(colour) }
+                stateListAnimator = null // its shadow lifts the button above the hint and the switches
+                visibility = View.GONE
+                setOnClickListener { choose(i) }
+                val side = (48 * resources.displayMetrics.density).toInt()
+                // Behind the hint and the switches, so those always stay in reach.
+                (guide.parent as ViewGroup).run { addView(this@apply, indexOfChild(this@MainActivity.hint), FrameLayout.LayoutParams(side, side)) }
+            }
+        }
         modes.setOnCheckedChangeListener { _, _ -> startOver() }
         zooms.setOnCheckedChangeListener { _, id ->
             showZoom(if (id == R.id.one) 1f else if (id == R.id.two) 2f else 0f)
@@ -158,6 +180,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        analysisThread.execute { eyes.close() }
         analysisThread.shutdown()
     }
 
@@ -247,20 +270,23 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun startOver() {
         scout = Scout(if (modes.checkedRadioButtonId == R.id.landscape) Mode.LANDSCAPE else Mode.SUBJECT, closer.map { widest / it })
         picked = emptyList()
+        chosen = -1
         targets = emptyList()
         if (camera == null) return
         if (zoom == 0f) showZoom(0f) else zooms.check(R.id.wide)
     }
 
     private fun analyse(image: ImageProxy) {
-        val luma = image.use {
-            if (!scouting) null
-            else it.planes[0].run { toLuma(buffer, it.width, it.height, rowStride, pixelStride) }
-        }
+        val facing = rotation // now, because the models take longer than the phone holds still
         val current = scout
-        val frame = luma?.let(current::next)
+        var luma: Luma? = null
+        val frames = image.use {
+            if (!scouting) return@use emptyList()
+            luma = it.planes[0].run { toLuma(buffer, it.width, it.height, rowStride, pixelStride) }
+            current.next(luma) { eyes.look(it) }
+        }
         val picks = current.picked
-        runOnUiThread { if (current === scout) showScouting(frame, picks, luma) }
+        runOnUiThread { if (current === scout) showScouting(frames, picks, luma, facing) }
     }
 
     private fun turns() = display?.rotation ?: 0
@@ -269,8 +295,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (it < 1) Reach(longReach * it, longReach) else Reach(longReach, longReach / it)
     }
 
-    /** Shows the suggested frame in the wide view, and remembers where in the room it is. */
-    private fun showScouting(frame: Frame?, picks: List<Frame>, luma: Luma?) {
+    /** Shows the suggested frames in the wide view, and remembers where in the room they are. */
+    private fun showScouting(frames: List<Frame>, picks: List<List<Frame>>, luma: Luma?, now: FloatArray?) {
         val cam = camera ?: return
         if (isDestroyed) return
         // Turning from one landscape side to the other does not recreate the activity.
@@ -281,33 +307,63 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (luma == null) return
 
         guide.sceneAspect = luma.w.toFloat() / luma.h
-        guide.suggestion = frame
-        guide.invalidate()
-        val now = rotation
+        guide.frames = frames
+        if (frames.isEmpty() || picks !== picked) {
+            picked = picks
+            chosen = if (frames.size == 1) 0 else -1
+            targets = emptyList()
+        }
+        showChoice()
         val before = lastRotation
         lastRotation = now
-        if (frame == null) {
-            picked = emptyList()
-            targets = emptyList()
-        } else if (now != null) {
+        if (frames.isNotEmpty() && now != null) {
             // The image is older than the sensor reading, so while the phone moves they disagree.
             val still = before != null && now.indices.all { abs(now[it] - before[it]) < 0.003f } // about 0.2 degrees
-            if (still || picks !== picked) {
-                picked = picks
-                val dx = frame.cx - picks[0].cx
-                val dy = frame.cy - picks[0].cy
-                targets = picks.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
+            if (still || targets.isEmpty()) {
+                val dx = frames[0].cx - picks[0][0].cx
+                val dy = frames[0].cy - picks[0][0].cy
+                targets = picks.map { sizes ->
+                    sizes.map { toRoom(it.cx + dx, it.cy + dy, reach().at(widest), now, turns()) }
+                }
             }
         }
         if (SystemClock.elapsedRealtime() < messageUntil) return
-        if (frame == null) say(getString(R.string.looking))
-        else say(getString(R.string.found, closer.joinToString(" / ") { "${it.toInt()}×" }))
+        val zoomNames = closer.joinToString(" / ") { "${it.toInt()}×" }
+        say(
+            when {
+                frames.isEmpty() -> getString(R.string.looking)
+                frames.size == 1 -> getString(R.string.found, zoomNames)
+                chosen < 0 -> getString(R.string.found_several, frames.size, zoomNames)
+                else -> getString(R.string.chosen, chosen + 1, zoomNames)
+            }
+        )
+    }
+
+    private fun choose(number: Int) {
+        chosen = number
+        showChoice()
+    }
+
+    /** Marks the chosen frame, and puts a number on each when there are several. */
+    private fun showChoice() {
+        guide.chosen = chosen
+        guide.invalidate()
+        for ((i, number) in numbers.withIndex()) {
+            val frame = guide.frames.getOrNull(i).takeIf { !aiming && guide.frames.size > 1 }
+            number.visibility = if (frame == null) View.GONE else View.VISIBLE
+            if (frame == null) continue
+            val corner = guide.rect(frame)
+            number.translationX = corner.left
+            number.translationY = corner.bottom - number.layoutParams.height // sideways, the hint covers the top
+            number.isSelected = i == chosen
+            number.contentDescription = getString(R.string.frame_number, i + 1, guide.frames.size)
+        }
     }
 
     /** Guides the closer view towards the frame, with every movement of the phone. */
     private fun showAim() {
         val now = rotation
-        val target = targets.getOrNull(closer.indexOf(zoom))
+        val target = targets.getOrNull(chosen)?.getOrNull(closer.indexOf(zoom))
         if (!aiming || now == null || target == null) return
         val (cx, cy) = toPicture(target, reach().at(zoom), now, turns())
         val frame = Frame(cx, cy, 1f)
@@ -316,7 +372,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         val y = cy - 0.5f
         val ready = abs(x) <= limit && abs(y) <= limit && abs(guide.roll) <= if (guide.ready) 3 else 2
         if (ready && !guide.ready) guide.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-        guide.suggestion = frame
+        guide.frames = listOf(frame)
         guide.ready = ready
         guide.invalidate()
 
@@ -369,6 +425,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     /** Switches to a closer view, or to the wide one for 0. */
     private fun showZoom(wanted: Float) {
         zoom = wanted
+        if (wanted != 0f && chosen < 0) chosen = guide.frames.nearest(0.5f, 0.5f) // zoomed in without choosing
         val request = ++zoomRequests
         pause()
         try {
@@ -402,10 +459,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         scouting = false
         aiming = false
         shutter.isEnabled = false
-        guide.suggestion = null
+        guide.frames = emptyList()
         guide.aiming = false
         guide.ready = false
-        guide.invalidate()
+        showChoice()
     }
 
     private fun resume() {

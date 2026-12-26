@@ -1,13 +1,14 @@
 package com.framescout
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.sin
+import kotlin.random.Random
 
 class ScoutTest {
     private fun image(w: Int = 60, h: Int = 80, f: (Int, Int) -> Float) =
@@ -156,8 +157,9 @@ class ScoutTest {
         for (mode in Mode.entries) {
             val scout = Scout(mode, listOf(0.5f, 0.25f))
             scout.next(scene)
-            assertEquals(scout.next(scene), scout.picked[0])
-            val (one, two) = scout.picked
+            val shown = scout.next(scene)
+            val (one, two) = scout.picked.single()
+            assertEquals(listOf(one), shown)
             assertEquals(0.5f to 0.25f, one.size to two.size)
             assertTrue("$mode $one $two", abs(one.cx - two.cx) <= 0.1251f && abs(one.cy - two.cy) <= 0.1251f)
         }
@@ -165,17 +167,17 @@ class ScoutTest {
 
     @Test fun plainWallGetsNoSuggestion() {
         val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
-        repeat(3) { assertNull(scout.next(image { _, _ -> 0.5f })) }
+        repeat(3) { assertTrue(scout.next(image { _, _ -> 0.5f }).isEmpty()) }
     }
 
     @Test fun frameFollowsTheSceneThroughASlowPanAndBrightnessChange() {
         val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
         scout.next(hills(0, 0))
-        val start = scout.next(hills(0, 0))!!
+        val start = scout.next(hills(0, 0)).single()
         var end = start
         for (i in 1..12) {
             val moved = hills(i, -i / 2)
-            end = scout.next(Luma(moved.w, moved.h, FloatArray(moved.px.size) { moved.px[it] * 0.8f }))!!
+            end = scout.next(Luma(moved.w, moved.h, FloatArray(moved.px.size) { moved.px[it] * 0.8f })).single()
         }
         assertEquals(start.cx + 12f / 60, end.cx, 0.001f)
         assertEquals(start.cy - 6f / 80, end.cy, 0.001f)
@@ -184,12 +186,63 @@ class ScoutTest {
     @Test fun newSceneAndRotationReplaceTheSuggestion() {
         val scout = Scout(Mode.LANDSCAPE, listOf(0.6f, 0.3f))
         scout.next(hills(0, 0))
-        assertNotNull(scout.next(hills(0, 0)))
+        assertEquals(1, scout.next(hills(0, 0)).size)
         val checker = image { x, y -> if ((x / 9 + y / 13) % 2 == 0) 0.9f else 0.1f }
         val seen = (1..6).map { scout.next(checker) }
-        assertNotNull(seen.last())
-        assertEquals(Scene(checker).suggest(Mode.LANDSCAPE, 0.6f), seen.last())
-        assertNull(scout.next(image(80, 60) { x, _ -> x / 80f })) // rotated: must settle again first
+        assertEquals(listOf(Scene(checker).suggest(Mode.LANDSCAPE, 0.6f)), seen.last())
+        assertTrue(scout.next(image(80, 60) { x, _ -> x / 80f }).isEmpty()) // rotated: must settle again first
         assertTrue(scout.picked.isEmpty())
+    }
+
+    /** What the models would report for things at these spots, each drawing the eye equally. */
+    private fun seen(vararg spots: Pair<Float, Float>, things: List<Thing> = emptyList()) = Seen(
+        Luma(64, 64, FloatArray(64 * 64) {
+            val x = (it % 64 + 0.5f) / 64
+            val y = (it / 64 + 0.5f) / 64
+            spots.maxOfOrNull { (sx, sy) -> exp(-((x - sx) * (x - sx) + (y - sy) * (y - sy)) * 100) } ?: 0f
+        }), things, emptyList(),
+    )
+
+    @Test fun modelsRunOnceAndTheirFramesHoldStillUntilTheSceneChanges() {
+        val scout = Scout(Mode.SUBJECT, listOf(0.4f, 0.2f))
+        var looks = 0
+        val look = { looks++; seen(0.8f to 0.7f, 0.2f to 0.3f) }
+        scout.next(hills(0, 0), look)
+        val first = scout.next(hills(0, 0), look)
+        assertTrue("$first", first.size > 1)
+        assertEquals(first.sortedBy { it.cx }, first) // numbered from the left
+        val random = Random(1)
+        fun noisy(l: Luma) = Luma(l.w, l.h, FloatArray(l.px.size) { l.px[it] + 0.01f * random.nextFloat() })
+        repeat(30) { assertEquals(first, scout.next(noisy(hills(0, 0)), look)) }
+        val between = hills(0, 0).let { l -> image { x, y -> (l[x, y] + l[max(0, x - 1), y]) / 2 } }
+        val rested = scout.next(noisy(between), look)
+        repeat(30) { assertEquals(rested, scout.next(noisy(between), look)) }
+        assertEquals(1, looks)
+        for ((one, two) in scout.picked) assertTrue(abs(one.cx - two.cx) <= 0.1001f && abs(one.cy - two.cy) <= 0.1001f)
+        repeat(6) { scout.next(image { x, y -> if ((x / 9 + y / 13) % 2 == 0) 0.9f else 0.1f }, look) }
+        assertEquals(2, looks)
+    }
+
+    @Test fun suggestedFramesHoldWhatDrawsTheEyeAndAreClearlyDifferent() {
+        val frames = suggestFrames(seen(0.8f to 0.7f, 0.2f to 0.3f, 0.75f to 0.2f, 0.2f to 0.8f), Mode.SUBJECT, 0.4f)
+        assertEquals(3, frames.size)
+        for ((i, a) in frames.withIndex()) {
+            assertTrue("$a", a.cx - a.size / 2 >= -0.001f && a.cx + a.size / 2 <= 1.001f)
+            for (b in frames.drop(i + 1)) assertTrue("$a $b", overlap(a, b) < 0.45f)
+        }
+    }
+
+    @Test fun aThingIsNotCutWhenThereIsRoomForAllOfIt() {
+        // The head draws the eye, but the body reaches far below it.
+        val dog = Thing("dog", 0.9f, 0.4f, 0.25f, 0.6f, 0.8f)
+        val frame = suggestFrames(seen(0.5f to 0.4f, things = listOf(dog)), Mode.SUBJECT, 0.586f)[0]
+        assertTrue("$frame", frame.cy - frame.size / 2 <= 0.26f && frame.cy + frame.size / 2 >= 0.79f)
+    }
+
+    @Test fun zoomingInWithoutChoosingTakesTheFrameNearestTheMiddle() {
+        val frames = listOf(Frame(0.3f, 0.5f, 0.5f), Frame(0.6f, 0.5f, 0.5f), Frame(0.7f, 0.7f, 0.5f))
+        assertEquals(1, frames.nearest(0.5f, 0.5f))
+        assertEquals(2, frames.nearest(0.9f, 0.9f))
+        assertEquals(-1, emptyList<Frame>().nearest(0.5f, 0.5f))
     }
 }

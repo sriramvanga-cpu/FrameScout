@@ -4,53 +4,61 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Picks a frame once the wide view is steady, then keeps it pinned to the scene while the phone moves.
+ * Picks frames once the wide view is steady, then keeps them pinned to the scene while the phone moves.
  * [sizes] are what each closer zoom takes in, as fractions of the wide view, widest first.
  */
 class Scout(private val mode: Mode, private val sizes: List<Float>) {
-    /** The frame for each size, where they were when picked. A new list means a new pick. */
-    var picked = emptyList<Frame>()
+    /** The suggestions from left to right, each at every size, where they were when picked. A new list means a new pick. */
+    var picked = emptyList<List<Frame>>()
         private set
 
     private var previous: Luma? = null
     private var tracker: Tracker? = null
     private var misses = 0
 
-    fun next(now: Luma): Frame? {
+    /** The widest frame of each suggestion, where it is now. [look] is slow and only called to pick; null falls back to brightness alone. */
+    fun next(now: Luma, look: () -> Seen? = { null }): List<Frame> {
         val before = previous?.takeIf { it.w == now.w && it.h == now.h }
         previous = now
         if (before == null) tracker = null // first image, or the phone switched between portrait and landscape
         tracker?.let { t ->
             if (t.update(now)) {
                 misses = 0
-                return t.frame
+                return t.frames
             }
-            if (++misses < 5) return t.frame // ride out brief motion blur
+            if (++misses < 5) return t.frames // ride out brief motion blur
             tracker = null
         }
         misses = 0
         val steady = before != null && match(before, now, 0, 0) > 0.9f
         picked = emptyList()
-        if (!steady || sizes.isEmpty()) return null
-        val scene = Scene(now)
-        val frame = scene.suggest(mode, sizes[0]) ?: return null
+        if (!steady || sizes.isEmpty()) return emptyList()
         // Closer frames stay inside the one on screen, so zooming in never leads somewhere else.
-        picked = sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! }
-        tracker = Tracker(now, frame)
-        return frame
+        val seen = look()
+        picked = if (seen == null) {
+            val scene = Scene(now)
+            listOfNotNull(scene.suggest(mode, sizes[0])).map { frame ->
+                sizes.map { if (it == sizes[0]) frame else scene.suggest(mode, it, frame)!! }
+            }
+        } else suggestFrames(seen, mode, sizes[0]).sortedBy { it.cx }.map { frame ->
+            sizes.map { if (it == sizes[0]) frame else suggestFrames(seen, mode, it, frame).firstOrNull() ?: frame.copy(size = it) }
+        }
+        // Also without frames, so the models do not run again until the scene changes.
+        return Tracker(now, picked.map { it[0] }).also { tracker = it }.frames
     }
 }
 
-/** Compares each image with the one the suggestion was made on, so small errors never add up. */
-private class Tracker(private val reference: Luma, private val start: Frame) {
+/** Compares each image with the one the suggestions were made on, so small errors never add up. */
+private class Tracker(private val reference: Luma, private val start: List<Frame>) {
     private var dx = 0
     private var dy = 0
-    var frame = start
+    var frames = start
         private set
 
-    /** Returns false when the scene no longer matches or the frame has left the view. */
+    /** Returns false when the scene no longer matches or all frames have left the view. */
     fun update(now: Luma): Boolean {
-        var best = -1f
+        // A small head start for staying put, so frames do not tremble while the phone rests between two cells.
+        var best = match(reference, now, dx, dy) + 0.001f
         var bestX = dx
         var bestY = dy
         for (y in dy - 5..dy + 5) for (x in dx - 5..dx + 5) {
@@ -60,8 +68,8 @@ private class Tracker(private val reference: Luma, private val start: Frame) {
         if (best < 0.6f) return false
         dx = bestX
         dy = bestY
-        frame = start.copy(cx = start.cx + dx.toFloat() / now.w, cy = start.cy + dy.toFloat() / now.h)
-        return frame.cx in 0f..1f && frame.cy in 0f..1f
+        frames = start.map { it.copy(cx = it.cx + dx.toFloat() / now.w, cy = it.cy + dy.toFloat() / now.h) }
+        return frames.isEmpty() || frames.any { it.cx in 0f..1f && it.cy in 0f..1f }
     }
 }
 
