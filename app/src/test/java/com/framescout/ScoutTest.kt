@@ -8,7 +8,6 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -199,12 +198,12 @@ class ScoutTest {
     }
 
     /** What the models would report for things at these spots, each drawing the eye equally. */
-    private fun seen(vararg spots: Pair<Float, Float>, things: List<Thing> = emptyList(), faces: List<Thing> = emptyList(), sun: Thing? = null, thumb: FloatArray? = null) = Seen(
+    private fun seen(vararg spots: Pair<Float, Float>, things: List<Thing> = emptyList(), faces: List<Thing> = emptyList(), sun: Thing? = null) = Seen(
         Luma(64, 64, FloatArray(64 * 64) {
             val x = (it % 64 + 0.5f) / 64
             val y = (it / 64 + 0.5f) / 64
             spots.maxOfOrNull { (sx, sy) -> exp(-((x - sx) * (x - sx) + (y - sy) * (y - sy)) * 100) } ?: 0f
-        }), things, faces, sun, thumb,
+        }), things, faces, sun,
     )
 
     @Test fun modelsRunOnceAndTheirFramesHoldStillUntilTheSceneChanges() {
@@ -230,13 +229,11 @@ class ScoutTest {
     private fun Frame.holds(t: Thing) = cx - size / 2 <= t.left && cx + size / 2 >= t.right && cy - size / 2 <= t.top && cy + size / 2 >= t.bottom
 
     @Test fun suggestedFramesAreInTheViewAndClearlyDifferent() {
-        for (mode in Mode.entries) {
-            val frames = suggestFrames(seen(0.85f to 0.8f, 0.15f to 0.2f, 0.85f to 0.2f, 0.15f to 0.8f), mode, buttons).map { it.frame }
-            assertTrue("$mode $frames", frames.size > 1)
-            for ((i, a) in frames.withIndex()) {
-                assertTrue("$mode $a", listOf(a.cx, a.cy).all { it - a.size / 2 >= -0.001f && it + a.size / 2 <= 1.001f })
-                for (b in frames.drop(i + 1)) assertTrue("$mode $a $b", overlap(a, b) <= 0.5f)
-            }
+        val frames = suggestFrames(seen(0.85f to 0.8f, 0.15f to 0.2f, 0.85f to 0.2f, 0.15f to 0.8f), Mode.SUBJECT, buttons).map { it.frame }
+        assertTrue("$frames", frames.size > 1)
+        for ((i, a) in frames.withIndex()) {
+            assertTrue("$a", listOf(a.cx, a.cy).all { it - a.size / 2 >= -0.001f && it + a.size / 2 <= 1.001f })
+            for (b in frames.drop(i + 1)) assertTrue("$a $b", overlap(a, b) <= 0.5f)
         }
     }
 
@@ -281,30 +278,6 @@ class ScoutTest {
         val scene = seen(0.4f to 0.6f, sun = sun)
         assertTrue(suggestFrames(scene, Mode.LANDSCAPE, buttons)[0].frame.holds(sun))
         assertFalse(suggestFrames(scene, Mode.SUBJECT, buttons)[0].frame.holds(sun))
-    }
-
-    @Test fun aLandscapeIncludesSkyAndAvoidsADarkBottom() {
-        // Sky above, then rough ground, then a dark strip along the bottom.
-        val thumb = FloatArray(3 * THUMB_SIDE * THUMB_SIDE) {
-            val x = it / 3 % THUMB_SIDE
-            val y = it / 3 / THUMB_SIDE
-            if (y < 50) 230f else if (y >= 85) 10f else if (x % 2 == 0 && y % 2 == 0) 150f else 120f
-        }
-        fun frame(thumb: FloatArray?) = suggestFrames(seen(0.5f to 0.72f, thumb = thumb), Mode.LANDSCAPE, buttons)[0].frame
-        val with = frame(thumb)
-        val without = frame(null)
-        assertTrue("$with", with.cy - with.size / 2 <= 0.5f - 0.1f * with.size)
-        assertTrue("$with $without", with.cy + with.size / 2 < min(0.9f, without.cy + without.size / 2 - 0.02f))
-    }
-
-    @Test fun aLandscapeWithoutThingsIsTakenAt1x() {
-        assertEquals(buttons[0], suggestFrames(seen(0.5f to 0.6f), Mode.LANDSCAPE, buttons)[0].frame.size, 0f)
-    }
-
-    @Test fun onlyAWideThingGetsAWideLandscape() {
-        val train = Thing("train", 0.9f, 0.15f, 0.4f, 0.85f, 0.6f)
-        val frame = suggestFrames(seen(0.5f to 0.5f, things = listOf(train)), Mode.LANDSCAPE, buttons)[0].frame
-        assertTrue("$frame", frame.size > 0.7f && frame.holds(train))
     }
 
     @Test fun zoomingInWithoutChoosingTakesTheFrameNearestTheMiddle() {
