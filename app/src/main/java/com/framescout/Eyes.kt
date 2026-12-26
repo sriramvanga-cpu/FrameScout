@@ -30,7 +30,7 @@ class Eyes(private val assets: AssetManager) {
             val thingsDone = SystemClock.elapsedRealtime()
             val faces = readFaces(run(models[2], facesInput(picture)), picture)
             Log.i(TAG, "Gaze ${gazeDone - start} ms, things ${thingsDone - gazeDone} ms, faces ${SystemClock.elapsedRealtime() - thingsDone} ms")
-            Seen(gaze, things, faces, findSun(picture))
+            Seen(gaze, things, faces, findSun(picture), picture.resized(THUMB_SIDE, THUMB_SIDE))
         }.onFailure {
             Log.e(TAG, "Models failed", it)
             broken = true

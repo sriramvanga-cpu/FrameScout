@@ -19,8 +19,11 @@ data class Thing(
     val kind: String, val sure: Float, val left: Float, val top: Float, val right: Float, val bottom: Float, val turn: Float = 0f,
 )
 
-/** What is in one wide view. [gaze] is how much each spot draws the eye, 1 at the strongest; it covers the whole view. */
-class Seen(val gaze: Luma, val things: List<Thing>, val faces: List<Thing>, val sun: Thing? = null)
+/**
+ * What is in one wide view. [gaze] is how much each spot draws the eye, 1 at the strongest; it covers the whole view.
+ * [thumb] is the whole view squashed to [THUMB_SIDE] pixels each way: red, green, blue in turn, 0..255.
+ */
+class Seen(val gaze: Luma, val things: List<Thing>, val faces: List<Thing>, val sun: Thing? = null, val thumb: FloatArray? = null)
 
 /** An upright colour picture, one 0xRRGGBB number per pixel. */
 class Picture(val w: Int, val h: Int, val px: IntArray)
@@ -28,6 +31,7 @@ class Picture(val w: Int, val h: Int, val px: IntArray)
 const val GAZE_SIDE = 256
 const val THINGS_SIDE = 416
 const val FACES_SIDE = 640
+const val THUMB_SIDE = 100
 
 private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
 private val SPREAD = floatArrayOf(0.229f, 0.224f, 0.225f)
@@ -164,8 +168,8 @@ fun findSun(p: Picture): Thing? {
     return sun
 }
 
-/** Cells above [limit] that touch each other, from [start] on. */
-fun Luma.patch(start: Int, limit: Float): List<Int> {
+/** Cells above [limit] that touch each other, from [start] on. Touching at [corners] counts unless told otherwise. */
+fun Luma.patch(start: Int, limit: Float, corners: Boolean = true): List<Int> {
     val found = mutableListOf(start)
     val seen = BooleanArray(px.size).also { it[start] = true }
     var next = 0
@@ -173,7 +177,7 @@ fun Luma.patch(start: Int, limit: Float): List<Int> {
         val i = found[next++]
         for (y in max(0, i / w - 1)..min(h - 1, i / w + 1)) for (x in max(0, i % w - 1)..min(w - 1, i % w + 1)) {
             val j = y * w + x
-            if (!seen[j] && px[j] > limit) { seen[j] = true; found += j }
+            if (!seen[j] && px[j] > limit && (corners || x == i % w || y == i / w)) { seen[j] = true; found += j }
         }
     }
     return found
