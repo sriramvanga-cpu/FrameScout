@@ -54,7 +54,7 @@ Run the tests, which don't need a phone:
 Once the wide view is steady, three small models look at it: one finds what draws the eye, one finds things such as people, animals and cars, and one finds faces. Each thing, each row of like things and each other spot that draws the eye is an idea for a photo. The app gives each idea a frame that holds it, avoids cutting other things, and leans towards the rule of thirds. The best frame comes first, and up to two more join it if they score well and clearly differ. It uses the smallest frame that holds the subject whole, from 45% to 85% of the wide view. A small person or animal can also get a 2× frame.
 Landscape works the same way, but also looks for a low sun and keeps it whole.
 
-Frames wider than 1× are taken by zooming the ultra-wide camera, all others by the main camera. A frame that is wider by a tenth or less becomes 1×, because the main camera usually takes better photos. The app follows the frames with a small brightness grid of each camera image, so the models only run again when the scene changes. It remembers them as directions in the room, using the motion sensor, so it can still point to them after the zoom changes.
+Frames wider than 1× are taken by zooming the ultra-wide camera, closer ones by the main camera. The app follows the frames with a small brightness grid of each camera image, so the models only run again when the scene changes. It remembers them as directions in the room, using the motion sensor, so it can still point to them after the zoom changes.
 
 If the models fail, the app says so and finds one frame from the brightness grid alone. It tries the models once more for the next scene, then stays with the simple way until it is reopened.
 
@@ -76,7 +76,7 @@ Not yet tried on a phone:
 
 - How long the models and the choice of frames take.
 - Switching cameras and zooming to an exact frame.
-- How good photos from the zoomed ultra-wide camera look. In the test pictures, more than half of the first frames were wider than 1× and would use it.
+- How good photos from the zoomed ultra-wide camera look. In the test pictures, seven in ten first frames were wider than 1× and would use it.
 
 Known from the test pictures, which were judged by AI and not by people:
 

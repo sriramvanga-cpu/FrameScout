@@ -245,21 +245,6 @@ class ScoutTest {
         assertTrue("$b", b.size > 0.7f && b.size <= LARGEST + 0.001f)
     }
 
-    @Test fun aFrameOnlyJustWiderThan1xBecomes1xAndStillHoldsTheThing() {
-        for ((top, high, exact) in listOf(Triple(0.2f, 0.53f, true), Triple(0.2f, 0.6f, false))) {
-            val dog = Thing("dog", 0.9f, 0.4f, top, 0.6f, top + high)
-            val look = { seen(0.5f to 0.45f, things = listOf(dog)) }
-            val chosen = suggestFrames(look(), Mode.SUBJECT, buttons)[0]
-            assertTrue("$chosen", chosen.frame.size > 0.62f)
-            val scout = Scout(Mode.SUBJECT, buttons)
-            repeat(2) { scout.next(hills(0, 0), look) }
-            val pick = scout.picked[0]
-            assertEquals("$pick", if (exact) 0.586f else chosen.frame.size, pick.frame.size, 0f)
-            assertEquals(pick.frame, pick.closer[0])
-            assertTrue("$pick", pick.frame.holds(dog))
-        }
-    }
-
     @Test fun theNearestButtonGoesToTheFrameItselfAndTheOtherStaysWithTheSameThing() {
         val dog = Thing("dog", 0.9f, 0.1f, 0.6f, 0.3f, 0.75f)
         val pick = suggestFrames(seen(0.2f to 0.65f, things = listOf(dog)), Mode.SUBJECT, buttons)[0]
